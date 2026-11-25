@@ -1,0 +1,63 @@
+# === 个人原始素材与第三方对标视频（隐私与版权保护）===
+*vlog素材/
+抖音博主视频-*/
+library/materials/
+library/references/
+library/bgm/
+bgm/
+
+# === 渲染成片、封面、剪映草稿与含个人逐字稿/打码坐标的项目输出 ===
+output/
+
+# === 外部及自有参考仓库（仅本地只读）===
+refs/
+
+# === 虚拟环境与本地二进制工具 ===
+.venv/
+.venv_asr/
+venv/
+tools/
+
+# === 密钥、凭证与环境配置 ===
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*credentials*.json
+*secret*
+
+# === 音视频、图片及大模型权重兜底规则（防止误提交）===
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.mkv
+*.avi
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.psd
+*.bin
+*.pt
+*.pth
+*.onnx
+*.safetensors
+
+# === Python / Node / macOS / IDE 缓存 ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+node_modules/
+.DS_Store
+._*
+.vscode/
+.idea/

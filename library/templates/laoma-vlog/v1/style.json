@@ -1,0 +1,129 @@
+{
+  "id": "laoma",
+  "version": 1,
+  "name": "laoma-vlog",
+  "description": "Aggregated style template from 5 reference videos",
+  "canvas": {
+    "aspect": "9:16",
+    "width": 1080,
+    "height": 1920,
+    "fps": 30.0
+  },
+  "structure": {
+    "target_duration_s": [
+      45.0,
+      90.0
+    ],
+    "sections": [
+      {
+        "role": "hook",
+        "duration_s": [
+          3.0,
+          6.0
+        ],
+        "shot_len_s": {
+          "p10": 0.83,
+          "p50": 1.27,
+          "p90": 2.6,
+          "mean": 1.7
+        }
+      },
+      {
+        "role": "body",
+        "duration_s": [
+          30.0,
+          75.0
+        ],
+        "shot_len_s": {
+          "p10": 0.9,
+          "p50": 2.4,
+          "p90": 7.67,
+          "mean": 3.74
+        }
+      },
+      {
+        "role": "outro",
+        "duration_s": [
+          3.0,
+          6.0
+        ],
+        "shot_len_s": {
+          "p10": 0.57,
+          "p50": 2.18,
+          "p90": 9.96,
+          "mean": 5.17
+        }
+      }
+    ]
+  },
+  "rhythm": {
+    "beat_sync": 0.7,
+    "cut_on": "beat|speech_pause"
+  },
+  "transitions": {
+    "mix": {
+      "cut": 0.88,
+      "dissolve": 0.08,
+      "fadewhite": 0.04
+    },
+    "dissolve_ms": 300
+  },
+  "motion": {
+    "mix": {
+      "static": 0.45,
+      "push-in": 0.4,
+      "pan-left": 0.15
+    },
+    "push_in_scale": [
+      1.0,
+      1.08
+    ]
+  },
+  "speed": {
+    "ramp_prob": 0.1,
+    "range": [
+      0.8,
+      1.2
+    ]
+  },
+  "grade": {
+    "eq": {
+      "contrast": 1.05,
+      "saturation": 1.1,
+      "brightness": 0.0
+    }
+  },
+  "captions": {
+    "enabled": true,
+    "source": "asr",
+    "font": "Arial",
+    "size": 48,
+    "color": "#FFFFFF",
+    "outline": {
+      "color": "#000000",
+      "width": 3
+    },
+    "position": {
+      "anchor": "bottom",
+      "margin_v": 240
+    },
+    "max_chars_per_line": 14,
+    "animation": "none"
+  },
+  "audio": {
+    "bgm_gain_db": -16.0,
+    "duck_under_voice_db": -8.0,
+    "sfx_on_transition": 0.2
+  },
+  "material_rules": {
+    "prefer": [
+      "face",
+      "action",
+      "scenery"
+    ],
+    "avoid": [
+      "blur",
+      "shake"
+    ]
+  }
+}

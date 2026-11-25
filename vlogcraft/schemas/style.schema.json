@@ -1,0 +1,155 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VlogCraft Style Template Schema",
+  "type": "object",
+  "required": ["id", "version", "canvas", "structure", "rhythm", "transitions", "motion", "audio"],
+  "properties": {
+    "id": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "name": { "type": "string" },
+    "description": { "type": "string" },
+    "canvas": {
+      "type": "object",
+      "required": ["aspect", "width", "height", "fps"],
+      "properties": {
+        "aspect": { "type": "string", "enum": ["9:16", "16:9", "1:1", "4:3"] },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "minimum": 1 }
+      }
+    },
+    "structure": {
+      "type": "object",
+      "properties": {
+        "target_duration_s": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "shot_len_s"],
+            "properties": {
+              "role": { "type": "string", "enum": ["hook", "body", "outro", "montage"] },
+              "duration_s": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "shot_len_s": {
+                "type": "object",
+                "properties": {
+                  "p10": { "type": "number" },
+                  "p50": { "type": "number" },
+                  "p90": { "type": "number" },
+                  "mean": { "type": "number" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "rhythm": {
+      "type": "object",
+      "properties": {
+        "beat_sync": { "type": "number", "minimum": 0, "maximum": 1 },
+        "cut_on": { "type": "string" }
+      }
+    },
+    "transitions": {
+      "type": "object",
+      "required": ["mix"],
+      "properties": {
+        "mix": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        },
+        "dissolve_ms": { "type": "integer", "default": 300 }
+      }
+    },
+    "motion": {
+      "type": "object",
+      "required": ["mix"],
+      "properties": {
+        "mix": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        },
+        "push_in_scale": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    },
+    "speed": {
+      "type": "object",
+      "properties": {
+        "ramp_prob": { "type": "number" },
+        "range": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "grade": {
+      "type": "object",
+      "properties": {
+        "lut": { "type": "string" },
+        "eq": {
+          "type": "object",
+          "properties": {
+            "contrast": { "type": "number" },
+            "saturation": { "type": "number" },
+            "brightness": { "type": "number" }
+          }
+        }
+      }
+    },
+    "captions": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "source": { "type": "string" },
+        "font": { "type": "string" },
+        "size": { "type": "integer" },
+        "color": { "type": "string" },
+        "outline": {
+          "type": "object",
+          "properties": {
+            "color": { "type": "string" },
+            "width": { "type": "integer" }
+          }
+        },
+        "position": {
+          "type": "object",
+          "properties": {
+            "anchor": { "type": "string" },
+            "margin_v": { "type": "integer" }
+          }
+        },
+        "max_chars_per_line": { "type": "integer" },
+        "animation": { "type": "string" }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "bgm_bpm": { "type": "array", "items": { "type": "number" } },
+        "bgm_gain_db": { "type": "number", "default": -18 },
+        "duck_under_voice_db": { "type": "number", "default": -8 },
+        "sfx_on_transition": { "type": "number", "default": 0.2 }
+      }
+    },
+    "material_rules": {
+      "type": "object",
+      "properties": {
+        "prefer": { "type": "array", "items": { "type": "string" } },
+        "avoid": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

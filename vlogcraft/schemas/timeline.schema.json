@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VlogCraft Timeline Schema",
+  "type": "object",
+  "required": ["template", "canvas", "tracks"],
+  "properties": {
+    "template": { "type": "string" },
+    "seed": { "type": "integer" },
+    "canvas": {
+      "type": "object",
+      "required": ["width", "height", "fps"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "minimum": 1 }
+      }
+    },
+    "tracks": {
+      "type": "object",
+      "required": ["video"],
+      "properties": {
+        "video": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["src", "in", "out", "start"],
+            "properties": {
+              "src": { "type": "string" },
+              "in": { "type": "number", "minimum": 0 },
+              "out": { "type": "number", "minimum": 0 },
+              "start": { "type": "number", "minimum": 0 },
+              "duration": { "type": "number" },
+              "speed": { "type": "number", "default": 1.0 },
+              "keep_audio": { "type": "boolean", "default": true },
+              "rotate_180": { "type": "boolean", "default": false },
+              "mosaic": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["x", "y", "w", "h"],
+                  "properties": {
+                    "x": { "type": "number", "minimum": 0 },
+                    "y": { "type": "number", "minimum": 0 },
+                    "w": { "type": "number", "minimum": 1 },
+                    "h": { "type": "number", "minimum": 1 },
+                    "block_size": { "type": "number", "minimum": 4 },
+                    "start_s": { "type": "number", "minimum": 0 },
+                    "end_s": { "type": "number", "minimum": 0 }
+                  }
+                }
+              },
+              "crop": { "type": "string", "default": "center" },
+              "motion": {
+                "type": "object",
+                "properties": {
+                  "type": { "type": "string", "enum": ["static", "push-in", "pull-out", "pan-left", "pan-right"] },
+                  "from": { "type": "number" },
+                  "to": { "type": "number" }
+                }
+              },
+              "transition_in": {
+                "type": "object",
+                "properties": {
+                  "type": { "type": "string", "enum": ["cut", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight"] },
+                  "duration_ms": { "type": "integer", "default": 300 }
+                }
+              },
+              "grade": { "type": "string", "default": "default" }
+            }
+          }
+        },
+        "audio": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["src", "start"],
+            "properties": {
+              "src": { "type": "string" },
+              "in": { "type": "number", "default": 0 },
+              "out": { "type": "number" },
+              "start": { "type": "number", "minimum": 0 },
+              "gain_db": { "type": "number", "default": 0 },
+              "duck": { "type": "boolean", "default": false },
+              "role": { "type": "string", "enum": ["voice", "bgm", "sfx"] }
+            }
+          }
+        },
+        "captions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["text", "start", "end"],
+            "properties": {
+              "text": { "type": "string" },
+              "start": { "type": "number", "minimum": 0 },
+              "end": { "type": "number", "minimum": 0 },
+              "style": { "type": "string", "default": "default" }
+            }
+          }
+        },
+        "overlays": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}
