@@ -67,6 +67,16 @@ def probe_file(file_path: str | Path) -> Dict[str, Any]:
             aspect = "4:3"
 
     duration = float(fmt.get("duration", 0.0))
+    video_duration = (
+        float(video_stream["duration"])
+        if video_stream and video_stream.get("duration") is not None
+        else duration
+    )
+    audio_duration = (
+        float(audio_stream["duration"])
+        if audio_stream and audio_stream.get("duration") is not None
+        else (duration if audio_stream is not None else 0.0)
+    )
     pix_fmt = video_stream.get("pix_fmt") if video_stream else None
     color_transfer = video_stream.get("color_transfer") if video_stream else None
     is_hdr = color_transfer in ("arib-std-b67", "smpte2084") or (pix_fmt is not None and "10le" in pix_fmt)
@@ -76,6 +86,8 @@ def probe_file(file_path: str | Path) -> Dict[str, Any]:
         "filename": path.name,
         "size_bytes": int(fmt.get("size", 0)),
         "duration": duration,
+        "video_duration": video_duration,
+        "audio_duration": audio_duration,
         "width": width,
         "height": height,
         "display_width": display_w,

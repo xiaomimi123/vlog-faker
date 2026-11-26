@@ -1,10 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from ...collect.probe import probe_file
 
 COLOR_PROFILES: Dict[str, str] = {
@@ -226,13 +227,28 @@ def _build_mosaic_fc(
     return stages, cur
 
 
+def _calc_xfade_duration(xf_name: Optional[str], xf_dur: float, cur_dur: float, seg_dur: float, fps_int: int) -> Tuple[str, float]:
+    """Compute a frame-aligned transition duration strictly shorter than either adjacent segment."""
+    min_xf = 2.0 / fps_int
+    if xf_name and xf_dur >= 0.05:
+        raw_d = min(xf_dur, cur_dur * 0.4, seg_dur * 0.4)
+        name = xf_name
+    else:
+        raw_d = min(0.067, cur_dur * 0.25, seg_dur * 0.25)
+        name = "fade"
+    frames = max(2, int(math.floor(raw_d * fps_int)))
+    safe_d = min(frames / fps_int, cur_dur - min_xf, seg_dur - min_xf)
+    return name, max(min_xf, round(safe_d, 6))
+
+
 def _stitch_group_xfade(
     seg_paths: list,
     seg_durs: list,
     transitions: list,
     out_file: Path,
     keep_source_audio: bool,
-    preview: bool
+    preview: bool,
+    fps: float = 30.0,
 ) -> float:
     """
     Stitches a group of rendered segments (up to ~8) with real FFmpeg xfade + acrossfade.
@@ -258,27 +274,34 @@ def _stitch_group_xfade(
             raise RuntimeError(f"Group concat failed: {res.stderr}")
         return sum(seg_durs)
 
+    fps_int = max(1, int(round(fps)))
+    aligned_durs = [
+        max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int)
+        for d in seg_durs
+    ]
+
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
     for sp in seg_paths:
         cmd.extend(["-i", str(sp)])
 
     fc = []
-    # Normalize timebase for xfade reliability
+    # Lock both video & audio strictly to identical frame-boundary durations and constant 1/fps timebase
     for i in range(n):
-        fc.append(f"[{i}:v]settb=AVTB[v{i}]")
+        d_i = aligned_durs[i]
+        fc.append(f"[{i}:v]fps={fps_int},settb=1/{fps_int},trim=duration={d_i:.6f},setpts=PTS-STARTPTS[v{i}]")
+        if keep_source_audio:
+            fc.append(
+                f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                f"atrim=duration={d_i:.6f},asetpts=PTS-STARTPTS[a{i}]"
+            )
 
     cur_v = "[v0]"
-    cur_a = "[0:a]"
-    cur_dur = seg_durs[0]
+    cur_a = "[a0]"
+    cur_dur = aligned_durs[0]
 
     for i in range(1, n):
-        xf_name, xf_dur = transitions[i]
-        # Clamp transition duration safely below half of either adjacent clip
-        safe_d = min(xf_dur, cur_dur * 0.4, seg_durs[i] * 0.4) if xf_name else 0.0
-        if not xf_name or safe_d < 0.05:
-            # Tiny 0.06s fade to keep graph uniform and seamless
-            xf_name = "fade"
-            safe_d = min(0.06, cur_dur * 0.25, seg_durs[i] * 0.25)
+        xf_in, xf_dur = transitions[i]
+        xf_name, safe_d = _calc_xfade_duration(xf_in, xf_dur, cur_dur, aligned_durs[i], fps_int)
 
         offset = max(0.0, cur_dur - safe_d)
         nxt_v = f"[vx{i}]"
@@ -287,10 +310,10 @@ def _stitch_group_xfade(
 
         if keep_source_audio:
             nxt_a = f"[ax{i}]"
-            fc.append(f"{cur_a}[{i}:a]acrossfade=d={safe_d:.3f}:c1=tri:c2=tri{nxt_a}")
+            fc.append(f"{cur_a}[a{i}]acrossfade=d={safe_d:.3f}:c1=tri:c2=tri{nxt_a}")
             cur_a = nxt_a
 
-        cur_dur = cur_dur + seg_durs[i] - safe_d
+        cur_dur = cur_dur + aligned_durs[i] - safe_d
 
     cmd.extend(["-filter_complex", ";".join(fc), "-map", cur_v])
     if keep_source_audio:
@@ -462,7 +485,7 @@ def render_timeline(
             if clip_keep_audio:
                 fade_d = min(0.03, c_dur * 0.15)
                 fade_out_st = max(0.0, c_dur - fade_d)
-                af_parts = ["aresample=48000", "aformat=channel_layouts=stereo"]
+                af_parts = ["asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo"]
                 if abs(speed - 1.0) > 0.01:
                     af_parts.extend(_build_atempo_chain(speed))
                 if denoise_audio:
@@ -553,8 +576,13 @@ def render_timeline(
         with ThreadPoolExecutor(max_workers=4) as ex:
             list(ex.map(render_segment, enumerate(video_clips)))
 
-        # Probe actual rendered durations so xfade offsets & returned clip_starts are exact
-        actual_durs = [probe_file(sf)["duration"] for sf in segment_files]
+        # Probe actual stream durations (min of video & audio when audio present) so xfade offsets never exceed video end
+        actual_durs = []
+        for sf in segment_files:
+            seg_m = probe_file(sf)
+            v_d = float(seg_m.get("video_duration", seg_m["duration"]))
+            a_d = float(seg_m.get("audio_duration", 0.0))
+            actual_durs.append(min(v_d, a_d) if (keep_source_audio and a_d > 0.0) else v_d)
         trans_specs = []
         for idx, clip in enumerate(video_clips):
             if idx == 0:
@@ -566,6 +594,7 @@ def render_timeline(
                 trans_specs.append((xf_name, xf_dur))
 
         # Hierarchical chunked xfade stitching (max 6 inputs per pass) with exact clip start tracking
+        fps_int = max(1, int(round(fps)))
         group_size = 6
         cur_items = [
             {
@@ -588,28 +617,40 @@ def render_timeline(
                 g_durs = [it["dur"] for it in grp]
                 g_trans = [(None, 0.0)] + [it["trans"] for it in grp[1:]]
                 chunk_out = tmp_p / f"stitch_p{pass_num}_{g_start:03d}.mp4"
-                _stitch_group_xfade(g_paths, g_durs, g_trans, chunk_out, keep_source_audio, preview)
+                _stitch_group_xfade(g_paths, g_durs, g_trans, chunk_out, keep_source_audio, preview, fps=fps)
 
                 has_xf = any(t[0] is not None and t[1] > 0.05 for t in g_trans[1:])
+                eff_durs = (
+                    [max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int) for d in g_durs]
+                    if has_xf else g_durs
+                )
                 merged_members = list(grp[0]["members"])
-                cur_d = g_durs[0]
+                cur_d = eff_durs[0]
                 for i in range(1, len(grp)):
                     if has_xf:
-                        xf_name, xf_dur = g_trans[i]
-                        safe_d = min(xf_dur, cur_d * 0.4, g_durs[i] * 0.4) if xf_name else 0.0
-                        if not xf_name or safe_d < 0.05:
-                            safe_d = min(0.06, cur_d * 0.25, g_durs[i] * 0.25)
+                        xf_in, xf_dur = g_trans[i]
+                        _, safe_d = _calc_xfade_duration(xf_in, xf_dur, cur_d, eff_durs[i], fps_int)
                         off = max(0.0, cur_d - safe_d)
-                        cur_d = cur_d + g_durs[i] - safe_d
+                        cur_d = cur_d + eff_durs[i] - safe_d
                     else:
                         off = cur_d
-                        cur_d += g_durs[i]
+                        cur_d += eff_durs[i]
                     for c_i, rel_s in grp[i]["members"]:
                         merged_members.append((c_i, off + rel_s))
 
+                chunk_meta = probe_file(chunk_out)
+                c_v_dur = float(chunk_meta.get("video_duration", chunk_meta["duration"]))
+                c_a_dur = float(chunk_meta.get("audio_duration", 0.0))
+                if keep_source_audio and chunk_meta.get("has_audio") and abs(c_v_dur - c_a_dur) > 0.5:
+                    raise RuntimeError(
+                        f"拼接分段音画时长异常失步（pass {pass_num} grp {g_start}）: "
+                        f"video={c_v_dur:.2f}s vs audio={c_a_dur:.2f}s"
+                    )
+                chunk_dur = min(c_v_dur, c_a_dur) if (keep_source_audio and c_a_dur > 0.0) else c_v_dur
+
                 next_items.append({
                     "path": chunk_out,
-                    "dur": probe_file(chunk_out)["duration"],
+                    "dur": chunk_dur,
                     "trans": grp[0]["trans"],
                     "members": merged_members,
                 })
@@ -742,6 +783,17 @@ def render_timeline(
             raise RuntimeError(f"Final render pass failed: {res_final.stderr}")
 
     probe_out = probe_file(out_file)
+    out_v_dur = float(probe_out.get("video_duration", probe_out["duration"]))
+    out_a_dur = float(probe_out.get("audio_duration", 0.0))
+    if probe_out.get("has_audio") and abs(out_v_dur - out_a_dur) > 1.0:
+        raise RuntimeError(
+            f"成片音画时长不一致（video={out_v_dur:.2f}s vs audio={out_a_dur:.2f}s），渲染已拦截"
+        )
+    expected_total = (clip_starts[-1] + clip_durs[-1]) if clip_starts else 0.0
+    if expected_total > 1.0 and out_v_dur < expected_total * 0.88:
+        raise RuntimeError(
+            f"成片视频时长严重缩水（实际 {out_v_dur:.2f}s < 预期 {expected_total:.2f}s * 0.88），渲染已拦截"
+        )
     return {
         "output_file": str(out_file),
         "duration": probe_out["duration"],

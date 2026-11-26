@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -234,6 +235,59 @@ class TestVlogCraft(unittest.TestCase):
         self.assertEqual(cues[2]["text"], "eSIM激活完成")
         for c in cues:
             self.assertLessEqual(len(c["text"]), 12)
+
+    def test_xfade_stitch_no_video_truncation_with_cut_and_audio(self):
+        from vlogcraft.collect.probe import probe_file
+        from vlogcraft.edit.render.ffmpeg_renderer import render_timeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            durs = [1.13, 1.13, 1.13, 7.40, 13.77, 3.00]
+            trans_in = ["cut", "cut", "cut", "fadewhite", "cut", "cut"]
+            vclips = []
+            cur_st = 0.0
+            for i, d in enumerate(durs):
+                p = tp / f"seg_{i}.mp4"
+                subprocess.run([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"color=c=navy:s=270x480:d={d}:r=30",
+                    "-f", "lavfi", "-i", f"sine=frequency={300 + i * 90}:duration={d}:sample_rate=48000",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", str(p),
+                ], check=True)
+                vclips.append({
+                    "id": f"v_{i}",
+                    "src": str(p),
+                    "start": round(cur_st, 2),
+                    "duration": d,
+                    "in": 0.0,
+                    "out": d,
+                    "speed": 1.0,
+                    "keep_audio": True,
+                    "transition_in": {"type": trans_in[i], "duration_ms": 450 if trans_in[i] == "fadewhite" else 0},
+                    "motion": {"type": "static"},
+                })
+                cur_st += d
+
+            tl = {
+                "template": "laoma",
+                "seed": 1,
+                "mode": "scripted",
+                "title": "",
+                "keep_source_audio": True,
+                "denoise_audio": False,
+                "color_profile": "c4_vivid",
+                "canvas": {"width": 540, "height": 960, "fps": 30.0},
+                "duration": round(cur_st, 2),
+                "tracks": {"video": vclips, "audio": [], "overlays": [], "captions": []},
+            }
+            out_mp4 = tp / "stitched.mp4"
+            res = render_timeline(tl, out_mp4, preview=True)
+            pr = probe_file(out_mp4)
+            self.assertAlmostEqual(pr["video_duration"], 26.87, delta=0.35)
+            self.assertAlmostEqual(pr["audio_duration"], 26.87, delta=0.35)
+            self.assertLess(abs(pr["video_duration"] - pr["audio_duration"]), 0.15)
+            self.assertEqual(len(res["clip_starts"]), 6)
 
 if __name__ == "__main__":
     unittest.main()

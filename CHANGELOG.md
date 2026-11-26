@@ -1,5 +1,21 @@
 # 更新日志 (CHANGELOG)
 
+## 2026-11-25
+
+### 新增与优化
+- **正式落地「暖白编辑室」VlogCraft Studio 七阶段前端工作台（方案 A：零构建原生前后端）**：
+  - 新增 [studio_service.py](vlogcraft/ui/studio_service.py) 与升级 [server.py](vlogcraft/ui/server.py)（`ThreadingHTTPServer`、HTTP `Range 206` 音视频流、路径穿越防护、后台异步任务队列与实时日志）。
+  - 重构 [vlogcraft/ui/static/](vlogcraft/ui/static/)（`index.html`、`styles.css`、`icons.js`、`api.js`、`app.js`）：采用左侧 `240px` 纵向流水线导航与全站零 Emoji 单色 SVG 图标体系，完整打通「01 素材导入与三帧建档 -> 02 全篇故事梗概与单章试剪 -> 03 纯伴奏 BGM 与镜头级包络混音 -> 04 100px 坐标网格拖拽拉框打码 -> 05 C4 底片渲染与 V1/S4 动效开关 -> 06 FunASR 字幕精校（`≤12` 字校验）与合片 -> 07 D1 双安全区 `1080×1440` 封面导出、剪映草稿导出与三维量化验收」。
+  - 新增 [test_ui_workbench.py](tests/test_ui_workbench.py) 覆盖沙箱化工作台生命周期、HTTP 端到端接口、安全防护、真实项目只读加载及静态资源零 Emoji / 零外链校验，并更新 [README.md](README.md)。
+  - 优化左侧「当前制作项目」列表分组与素材绑定提示：默认仅展示整集完整项目（并标明绑定的整批素材目录与总条数），将历史分段试剪与早期实验目录归入 `archived_projects`（按需勾选展开）。
+  - 修复新批次导入建档后阶段 02 仅生成 12 镜占位大纲的问题：新增基于全量拍摄时间线自动分幕聚类、同源 ASR 缓存复用、超短废帧剔除与完整全篇故事梗概自动生成（`generate_story_outline_for_project`），并在阶段 02 增加「智能生成梗概与分幕」与「补跑 FunASR 并生成大纲」入口。
+  - 升级阶段 02 为**多剧本/故事线工作台**：支持自动发现并解析源目录 `故事线*.md` 台账（或按跨日拍摄自动拆分为多条故事线），完整呈现「故事线 A / B 切换栏 + 时间线分幕故事卡片 + 全量素材画面与剪辑建议明细表 + 剪辑与隐私要点」，并支持一键将任意故事线拆建为独立项目。
+  - 精简前端操作动线为 **5 步极简流程**（`01 导入素材` → `02 故事与剧本` → `03 生成视频与包装` → `04 字幕与合片` → `05 封面与交付`）：砍掉重度专业页面「03 混音包络波形」与「04 100px 坐标拉框分镜」，将配乐收敛为单行 BGM 下拉选择，自动由引擎套用平滑混音与安全区护栏。
+  - 修复 02→03 跳转时沿用旧项目包装标题及缺少「根据剧本生成视频」主操作动线的问题：静态文件增加 `Cache-Control: no-store`，切换/生成剧本同步刷新 `visual.intro_title` 与 `cover.headline`，按台账剪辑建议自动裁剪镜头时长，并在步骤 03 置顶「根据当前剧本生成视频」主卡与底片播放器。
+  - 修复工作台调用 `get_template()` 时误传不存在的关键字参数 `templates_dir` 导致步骤 03 生成底片视频、02 单章试剪、05 质检与剪映导出失败的问题（统一更正为 `base_dir`，并加固相对 `material_dir` 解析与补充端到端 `ffmpeg` 底片渲染单测）。
+  - **根治底片音画错位与丢画面 Bug（Phase 1）**：扩展 [probe.py](vlogcraft/collect/probe.py) 返回分流时长 `video_duration`/`audio_duration`；重写 [ffmpeg_renderer.py](vlogcraft/edit/render/ffmpeg_renderer.py) `_stitch_group_xfade`，移除 `settb=AVTB`，改为按帧率锁齐音视频同帧边界时长（`fps/settb=1/{fps}/trim/atrim`）与帧对齐 `offset`，并在分组拼接及成片出口增设音画时长差与缩水强校验护栏；同时清空工作台底片阶段丑陋的默认黄色 ASS 章节裸字。
+  - **接入 Antigravity 旗舰成片管线（Phase 2）**：在 [studio_service.py](vlogcraft/ui/studio_service.py) 新增 ASR 语音边界智能吸附（`_snap_trim_to_speech_bounds`）、倒拍关键字识别与 FunASR 口癖废词清理；新增通用 Chrome/Puppeteer V1/S4 透明 ProRes 4444 动效贴片生成器 [render_overlays.mjs](vlogcraft/edit/render/render_overlays.mjs) 与合成器 [overlay_composer.py](vlogcraft/edit/render/overlay_composer.py)，打通步骤 04「透明开场卡 + 打卡条 + 倍速胶囊 + 道具标签 + 手写吐槽贴纸 + 顶部进度条 + 轻音效 + S4 字幕」双 Pass 精品合片。
+
 ## 2026-11-24
 
 ### 新增与优化

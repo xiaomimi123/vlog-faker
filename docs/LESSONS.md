@@ -24,3 +24,13 @@
 - **现象 / 踩的坑**：初版封面用红橙胶囊+Emoji+粗黑描边显得网感杂乱，且混入带马赛克废帧；第二版去花哨后文案变成“厦门老板的日常”等陈述句，缺少点击诱因；且初版未显式标出平台裁剪/底部播放量遮挡安全区。
 - **真正原因**：封面同时承担“信息流 1.7 秒钩子”和“账号高级审美名片”双重职责——视觉必须极简克制、画面选零马赛克高清场景，而文案必须用大白话反差/悬念/数字对比制造好奇失衡。
 - **正确做法 / 避坑规则**：采用「双场景对切/留白排版 + 片内 100% 真实大白话反差钩子（如 `开小米Ultra请客，居然只花68块吃面线？`）」，全部文字和核心视觉落在 `1:1` 核心安全区（`1080×1440` 画布下 `x: 76–1004, y: 180–1260`），并同步渲染 `_safezone.png` 与 3 列手机小图模拟实测。
+
+### 2026-11-25 封装后端 API 前必须核对签名并覆盖真实端到端任务测试
+- **现象 / 踩的坑**：UI 服务层 `studio_service.py` 与 `server.py` 多处调用 `get_template(..., templates_dir=...)`，但 `vlogcraft/templates/manager.py` 中实际参数名为 `base_dir`，导致工作台在步骤 03 点「生成视频」时在 15% 处直接报错失败；且 `get_workspace_overview` 中的 `except Exception` 静默吞掉了该参数错误，前期单测又仅测了状态 CRUD 与 HTTP 路由，未实际跑通 `run_render_base_task`。
+- **真正原因**：① 跨模块调用未核对目标函数真实参数名；② `try/except Exception` 兜底掩盖了配置读取异常；③ 缺少包含真实 `ffmpeg` 渲染的端到端异步任务单测。
+- **正确做法 / 避坑规则**：调用内部模块函数前用 `inspect.signature` 核对参数签名；避免大范围无日志 `except Exception` 吞错；对核心渲染/导出的后端任务函数（如 `run_render_base_task`、`run_sample_chapter_task`）必须编写沙箱端到端实跑测试验证。
+
+### 2026-11-25 FFmpeg xfade 拼接严禁使用 `settb=AVTB` 与容器时长计算 `offset`
+- **现象 / 踩的坑**：前端 49 镜混剪（含 `1.13s` `cut` 快切与 `fadewhite` 转场）预期总长 `295.0s`，渲染后的 `*_base.mp4` 视频流被截断缩水成 `118.7s`，而音轨仍沿原节奏走完，导致后半段出现「画面早已跳到结尾总结，声音还在放前面对话」的严重音画错位。
+- **真正原因**：① 单个片段 AAC 编码帧对齐导致**音频流/容器时长（`1.130s`）比视频流真实时长（`1.100s`）长 ~30ms**；② `_stitch_group_xfade` 用容器 `format.duration` 计算 `offset`，且同组含转场时给 `cut` 强加 `0.06s` 微淡化，使 `offset = 1.070s` 落在 `1.100s` 视频末帧之后；③ 叠加 `settb=AVTB`，FFmpeg `xfade` 直接错过转场点丢弃整段视频，而 `acrossfade` 音频未丢。
+- **正确做法 / 避坑规则**：`probe_file` 显式返回 `video_duration` / `audio_duration`；`_stitch_group_xfade` 内使用 `fps={fps_int},settb=1/{fps_int},trim=duration={d_i},setpts=PTS-STARTPTS` 与音频 `atrim/asetpts` 严格锁齐同一帧边界时长，`safe_d` 按帧对齐且严格小于相邻段时长；`render_timeline` 末尾强制校验 `abs(video_duration - audio_duration) <= 1.0` 且 `video_duration >= expected_total * 0.88`。

@@ -1,314 +1,95 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VlogCraft · Vlog 风格复刻与自动化剪辑工作台</title>
-  <style>
-    :root {
-      --bg: #0f1117;
-      --card-bg: rgba(26, 31, 46, 0.85);
-      --card-border: rgba(255, 255, 255, 0.08);
-      --accent: #6366f1;
-      --accent-hover: #4f46e5;
-      --text: #f3f4f6;
-      --text-muted: #9ca3af;
-      --success: #10b981;
-      --warning: #f59e0b;
-      --radius: 12px;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif; }
-    body { background-color: var(--bg); color: var(--text); min-height: 100vh; padding: 24px; }
-    .container { max-width: 1280px; margin: 0 auto; display: grid; grid-template-columns: 360px 1fr; gap: 24px; }
-    header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; border-bottom: 1px solid var(--card-border); }
-    header h1 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-    header h1 span { background: linear-gradient(135deg, #818cf8, #c084fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-    .badge { background: rgba(99, 102, 241, 0.2); color: #818cf8; font-size: 12px; padding: 4px 10px; border-radius: 20px; border: 1px solid rgba(99, 102, 241, 0.3); }
-
-    .panel { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--radius); padding: 20px; backdrop-filter: blur(12px); margin-bottom: 20px; }
-    .panel h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: #e5e7eb; display: flex; align-items: center; gap: 8px; }
-    .form-group { margin-bottom: 16px; }
-    label { display: block; font-size: 13px; color: var(--text-muted); margin-bottom: 6px; }
-    select, input[type="text"], input[type="number"] { width: 100%; background: #161a23; border: 1px solid var(--card-border); border-radius: 8px; padding: 10px 12px; color: var(--text); font-size: 14px; outline: none; transition: border-color 0.2s; }
-    select:focus, input:focus { border-color: var(--accent); }
-    
-    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 12px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
-    .btn-primary { background: linear-gradient(135deg, var(--accent), #4f46e5); color: #fff; box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3); }
-    .btn-primary:hover { opacity: 0.95; transform: translateY(-1px); }
-    .btn-secondary { background: #272d3f; color: #e2e8f0; margin-top: 10px; }
-    .btn-secondary:hover { background: #323950; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-    .tpl-info-box { background: #151821; border-radius: 8px; padding: 12px; margin-top: 8px; font-size: 12px; color: #9ca3af; line-height: 1.6; }
-    .tpl-info-box strong { color: #f3f4f6; }
-
-    /* Timeline & Preview area */
-    .workspace { display: flex; flex-direction: column; gap: 20px; }
-    .shot-list { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 12px; }
-    .shot-card { flex: 0 0 160px; background: #181d2a; border: 1px solid var(--card-border); border-radius: 8px; padding: 12px; font-size: 12px; }
-    .shot-card .role { display: inline-block; font-size: 10px; padding: 2px 6px; border-radius: 4px; margin-bottom: 6px; font-weight: 600; }
-    .role-hook { background: rgba(239, 68, 68, 0.2); color: #f87171; }
-    .role-body { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
-    .role-outro { background: rgba(16, 185, 129, 0.2); color: #34d399; }
-    .shot-card .time { color: var(--text-muted); margin-top: 4px; }
-    .shot-card .motion { color: #c084fc; margin-top: 2px; }
-
-    .video-preview-wrapper { display: flex; gap: 24px; align-items: flex-start; }
-    .video-container { width: 320px; height: 568px; background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--card-border); box-shadow: 0 10px 25px rgba(0,0,0,0.5); position: relative; }
-    video { width: 100%; height: 100%; object-fit: cover; }
-    .meta-result { flex: 1; display: flex; flex-direction: column; gap: 16px; }
-    .eval-card { background: #161b26; border-radius: 8px; padding: 16px; border-left: 4px solid var(--accent); }
-    .eval-card .score { font-size: 32px; font-weight: 800; color: #10b981; }
-
-    #statusLog { font-family: monospace; font-size: 12px; color: #94a3b8; background: #10131b; padding: 12px; border-radius: 8px; max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
-  </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VlogCraft Studio · 暖白编辑室工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="container">
-    <header>
-      <h1><span>VlogCraft</span> 风格复刻与智能剪辑工作台</h1>
-      <span class="badge">WorkBuddy Skill Ready · 自动化引擎</span>
-    </header>
+  <div class="app-shell">
+    <!-- Left Fixed 240px Pipeline Navigation -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-mark">VC</div>
+          <div>
+            <div class="brand-title">VlogCraft Studio</div>
+            <div class="brand-sub">暖白编辑室 · 自动化工作台</div>
+          </div>
+        </div>
 
-    <!-- Left Controls -->
-    <aside>
-      <div class="panel">
-        <h2>① 对标风格模板</h2>
-        <div class="form-group">
-          <label>选择风格模板</label>
-          <select id="tplSelect" onchange="onTemplateChange()"></select>
-          <div id="tplInfo" class="tpl-info-box">加载中...</div>
+        <div class="stack-sm">
+          <label class="field-label" style="margin-bottom:0;">当前制作项目</label>
+          <select id="projectSelect" class="select input-white" onchange="onSelectProject(this.value)"></select>
+          <div id="projectBindingInfo" class="muted mono" style="font-size:11px;padding:0 2px;"></div>
+          <label id="archivedToggleWrap" class="row-gap dim hidden" style="font-size:11px;cursor:pointer;padding:0 2px;">
+            <input type="checkbox" id="chkShowArchived" onchange="onToggleArchived(this.checked)" />
+            <span id="archivedToggleLabel">显示历史分段草稿</span>
+          </label>
+          <button id="btnNewBatch" class="btn btn-primary btn-full" onclick="openImportWizard()">
+            新建批次 / 导入素材
+          </button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div>
+          <div class="field-label" style="padding:0 4px;">五步极简制作流程</div>
+          <nav id="verticalNav" class="stack-sm" style="gap:4px;"></nav>
         </div>
       </div>
 
-      <div class="panel">
-        <h2>② 素材与参数</h2>
-        <div class="form-group">
-          <label>素材批次 (Batch)</label>
-          <select id="batchSelect"></select>
-        </div>
-        <div class="form-group">
-          <label>开场打字标题 (Title Card)</label>
-          <input type="text" id="titleInput" value="今天去海边 · VLOG" placeholder="例如：周末日常 · 探店">
-        </div>
-        <div class="form-group">
-          <label>期望成片时长 (秒)</label>
-          <input type="number" id="durationInput" value="15" min="5" max="120">
-        </div>
-        <div class="form-group">
-          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-            <input type="checkbox" id="chkAudioSync" checked> 保留口播原声 + 自动字幕
-          </label>
-          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
-            <input type="checkbox" id="chkColorGrade" checked> 开启 Vlog 氛围感调色 (LUT/EQ)
-          </label>
-        </div>
-
-        <button id="btnPlan" class="btn btn-primary" onclick="planTimeline()">⚡ 一键自动编排时间线</button>
-      </div>
-
-      <div class="panel">
-        <h2>执行日志</h2>
-        <div id="statusLog">就绪。请选择模板并点击「一键自动编排时间线」。</div>
+      <div class="sidebar-bottom">
+        <button class="nav-item" onclick="toggleDrawer('templates')">
+          <span id="icoSliders"></span>
+          <span style="flex:1;font-size:12px;font-weight:500;">风格模板库</span>
+          <span id="tplBadge" class="mono dim" style="font-size:11px;">laoma</span>
+        </button>
+        <button class="nav-item" onclick="toggleDrawer('tasks')">
+          <span id="icoTerminal"></span>
+          <span style="flex:1;font-size:12px;font-weight:500;">任务日志队列</span>
+          <span id="taskStatusPill" class="tag tag-ok mono">就绪</span>
+        </button>
       </div>
     </aside>
 
-    <!-- Right Workspace -->
-    <main class="workspace">
-      <div class="panel">
-        <h2>③ 分镜轨道编排 (Timeline Preview)</h2>
-        <div id="shotList" class="shot-list">
-          <div style="color: #64748b; font-size: 13px; padding: 20px 0;">尚未规划时间线。点击左侧编排按钮开始。</div>
-        </div>
-        <div style="display: flex; gap: 12px; margin-top: 14px;">
-          <button id="btnRender" class="btn btn-primary" style="flex: 2;" onclick="renderVideo()" disabled>🎬 开始 FFmpeg 高清渲染</button>
-          <button id="btnExportJY" class="btn btn-secondary" style="flex: 1;" onclick="exportJianying()" disabled>✂️ 导出剪映草稿</button>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h2>④ 成片预览与保真度评估</h2>
-        <div class="video-preview-wrapper">
-          <div class="video-container">
-            <video id="player" controls poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><text y='50%' x='50%' fill='%23666' text-anchor='middle'>等待渲染</text></svg>"></video>
-          </div>
-          <div class="meta-result">
-            <div class="eval-card">
-              <div style="color: var(--text-muted); font-size: 13px;">风格保真度评分 (Fidelity Score)</div>
-              <div id="evalScore" class="score">-- / 100</div>
-              <div id="evalDetail" style="font-size: 13px; color: #94a3b8; margin-top: 8px;">渲染完成后自动比对对标博主的镜头时长与节奏分布。</div>
-            </div>
-
-            <div class="eval-card" style="border-left-color: #10b981;">
-              <div style="font-weight: 600; font-size: 14px; margin-bottom: 6px;">输出文件状态</div>
-              <div id="renderFileDetail" style="font-size: 13px; color: #94a3b8; line-height: 1.6;">尚未渲染。</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </main>
+    <!-- Right Main Workspace -->
+    <div class="main-col">
+      <header id="pageHeader" class="page-header"></header>
+      <main id="stageContainer" class="stage-container"></main>
+      <footer class="app-footer">
+        <div>自动护栏已开启：HDR 防过曝还原 · C4 鲜活调色 · 平滑包络混音 · 12 字安全区圆体字幕</div>
+        <div class="mono">VlogCraft 本地工作台</div>
+      </footer>
+    </div>
   </div>
 
-  <script>
-    let currentTimeline = null;
-    let templatesData = [];
+  <!-- Side Drawer -->
+  <div id="drawerBackdrop" class="backdrop hidden" onclick="closeDrawer()"></div>
+  <aside id="sideDrawer" class="drawer hidden">
+    <div class="drawer-head">
+      <h3 id="drawerTitle" style="margin:0;font-size:14px;font-weight:600;">面板</h3>
+      <button class="btn btn-secondary btn-sm" onclick="closeDrawer()">关闭</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
 
-    async function init() {
-      log("正在连接 VlogCraft 核心服务...");
-      try {
-        const resTpl = await fetch('/api/templates');
-        templatesData = await resTpl.json();
-        const sel = document.getElementById('tplSelect');
-        sel.innerHTML = templatesData.map(t => `<option value="${t.id}">${t.name} (${t.version})</option>`).join('');
-        onTemplateChange();
+  <!-- Video Preview Modal -->
+  <div id="modalBackdrop" class="backdrop hidden" onclick="closeModal()"></div>
+  <div id="previewModal" class="modal-box hidden">
+    <div class="drawer-head">
+      <h3 id="modalTitle" style="margin:0;font-size:14px;font-weight:600;">样片预览</h3>
+      <button class="btn btn-secondary btn-sm" onclick="closeModal()">关闭</button>
+    </div>
+    <div id="modalBody" class="pad-lg stack-md"></div>
+  </div>
 
-        const resBatch = await fetch('/api/materials');
-        const batches = await resBatch.json();
-        const bSel = document.getElementById('batchSelect');
-        bSel.innerHTML = batches.map(b => `<option value="${b}">${b}</option>`).join('');
-        log("服务已连接，模板与素材就绪。");
-      } catch (err) {
-        log("加载失败：" + err.message);
-      }
-    }
+  <!-- Toast Notifications -->
+  <div id="toastStack" class="toast-stack"></div>
 
-    function onTemplateChange() {
-      const val = document.getElementById('tplSelect').value;
-      const t = templatesData.find(x => x.id === val);
-      if (t) {
-        document.getElementById('tplInfo').innerHTML = `
-          <strong>${t.name}</strong> · ${t.aspect}<br>
-          ${t.description}<br>
-          <span style="color:#818cf8;">Hook P50: ${t.hook_p50 || '1.2s'} · Body P50: ${t.body_p50 || '2.2s'}</span>
-        `;
-      }
-    }
-
-    function log(msg) {
-      const el = document.getElementById('statusLog');
-      el.textContent += "\n" + msg;
-      el.scrollTop = el.scrollHeight;
-    }
-
-    async function planTimeline() {
-      const tpl = document.getElementById('tplSelect').value;
-      const batch = document.getElementById('batchSelect').value;
-      const duration = parseFloat(document.getElementById('durationInput').value) || 15;
-      const title = document.getElementById('titleInput').value;
-
-      log(`正在编排时间线: 模板=${tpl}, 批次=${batch}, 目标时长=${duration}s...`);
-      document.getElementById('btnPlan').disabled = true;
-
-      try {
-        const res = await fetch('/api/plan', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ template: tpl, batch, duration, title })
-        });
-        const data = await res.json();
-        if (data.error) throw new Error(data.error);
-
-        currentTimeline = data.timeline;
-        renderTimelineCards(currentTimeline);
-        document.getElementById('btnRender').disabled = false;
-        document.getElementById('btnExportJY').disabled = false;
-        log(`时间线编排完成！共生成 ${currentTimeline.tracks.video.length} 个镜头，总长 ${currentTimeline.duration}s。`);
-      } catch (e) {
-        log("编排失败: " + e.message);
-      } finally {
-        document.getElementById('btnPlan').disabled = false;
-      }
-    }
-
-    function renderTimelineCards(tl) {
-      const shots = tl.tracks.video;
-      const listEl = document.getElementById('shotList');
-      listEl.innerHTML = shots.map((s, idx) => `
-        <div class="shot-card">
-          <span class="role role-${s.role}">${s.role.toUpperCase()}</span>
-          <div><strong>#${idx + 1} 镜头</strong></div>
-          <div class="time">时长: ${s.duration}s (${s.start}s - ${(s.start + s.duration).toFixed(1)}s)</div>
-          <div class="motion">🎥 ${s.motion.type}</div>
-          <div style="color: #64748b; font-size: 11px; margin-top: 4px;">转场: ${s.transition_in.type}</div>
-        </div>
-      `).join('');
-    }
-
-    async function renderVideo() {
-      if (!currentTimeline) return;
-      const title = document.getElementById('titleInput').value;
-      log("开始 FFmpeg 滤镜链渲染，处理画布适配、运镜、调色与标题...");
-      document.getElementById('btnRender').disabled = true;
-
-      try {
-        const res = await fetch('/api/render', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ timeline: currentTimeline, title })
-        });
-        const data = await res.json();
-        if (data.error) throw new Error(data.error);
-
-        log(`渲染成功！生成文件：${data.output_file} (${data.duration}s, ${data.width}x${data.height})`);
-        
-        // Load in player
-        const player = document.getElementById('player');
-        player.src = '/api/video?path=' + encodeURIComponent(data.output_file) + '&t=' + Date.now();
-        player.load();
-        player.play();
-
-        document.getElementById('renderFileDetail').innerHTML = `
-          文件名: <code>${data.output_file.split('/').pop()}</code><br>
-          分辨率: ${data.width} × ${data.height} (9:16)<br>
-          时长: ${data.duration}s · 大小: ${(data.size_bytes / 1024 / 1024).toFixed(2)} MB
-        `;
-
-        // Fetch eval
-        evalVideo(data.output_file, currentTimeline.template.split('@')[0]);
-      } catch (e) {
-        log("渲染失败: " + e.message);
-      } finally {
-        document.getElementById('btnRender').disabled = false;
-      }
-    }
-
-    async function evalVideo(videoPath, tplId) {
-      try {
-        const res = await fetch('/api/eval', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ video: videoPath, template: tplId })
-        });
-        const data = await res.json();
-        document.getElementById('evalScore').textContent = data.score + " / 100";
-        document.getElementById('evalDetail').innerHTML = `
-          实测中位镜头 (P50): <strong>${data.rendered_stats.p50}s</strong> (模板目标: ${data.expected_stats.p50 || '1.67'}s)<br>
-          镜头总数: ${data.rendered_stats.count} · 状态: <strong style="color:#10b981;">${data.status}</strong>
-        `;
-        log(`保真度评估得分: ${data.score}/100 [${data.status}]`);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function exportJianying() {
-      if (!currentTimeline) return;
-      log("正在导出剪映草稿工程...");
-      try {
-        const res = await fetch('/api/export-jianying', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ timeline: currentTimeline })
-        });
-        const data = await res.json();
-        log(`剪映草稿成功导出到: ${data.draft_dir}\n可在剪映电脑版直接双击打开！`);
-        alert(`剪映草稿已导出到：\n${data.draft_dir}\n\n可在剪映专业版中直接打开编辑！`);
-      } catch (e) {
-        log("剪映导出失败: " + e.message);
-      }
-    }
-
-    window.onload = init;
-  </script>
+  <script src="/icons.js"></script>
+  <script src="/api.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>
