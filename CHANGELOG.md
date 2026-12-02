@@ -1,5 +1,19 @@
 # 更新日志 (CHANGELOG)
 
+## 2026-12-02
+
+### 规范同步与隐私防护
+- **加固 `.gitignore` 防误推规则**：新增 `*素材/` 与 `*.docx` 过滤规则，彻底屏蔽不含 `vlog` 字样的个人实拍素材目录（如 `12月1号素材/`）及 Word 台账文档。
+- **同步项目工作流规范**（[AGENTS.md](AGENTS.md)、[SKILL.md](.agents/skills/vlog-daily-production/SKILL.md)、[LESSONS.md](docs/LESSONS.md)）：明确彻底停用右上角 `N× ⏩` 倍速胶囊以避免与播放器 UI 冲突，并严禁豁免原片文件末尾（`EOF`）切口语义完整性检查。
+
+## 2026-11-26
+
+### 修复与优化
+- **修复前端台账解析 3 处结构性缺陷**（[studio_service.py](vlogcraft/ui/studio_service.py)、[test_ui_workbench.py](tests/test_ui_workbench.py)）：
+  - 修复 `_parse_trim_from_advice` 误把 `保留 0–22s` 等明确起止区间当成目标时长范围均摊切割的问题，并收紧 `_snap_trim_to_speech_bounds` 边界重叠容差，确保 `IMG_0113` 完整保留 `0.0 -> 22.08s` 核心复盘结论。
+  - 在 `_parse_storyline_ledger_md` 新增「二选一」互斥备选自动去重逻辑：检测到 `与 0116 二选一` 等标记时自动将次选版置为 `optional`（`keep=False`），彻底消除双结尾口播连播扎堆。
+  - 在 `_build_beats_from_storyline` 识别「留少许现场鼓声 / 非洲鼓点 / 欢呼声 / 保留原声」等提示，为高光表演空镜保留真实原声（`keep_audio=True`）并默认按 `1.0x` 原速播放不强制静音加速。
+
 ## 2026-11-25
 
 ### 新增与优化

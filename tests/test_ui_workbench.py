@@ -14,6 +14,7 @@ from vlogcraft.ui.server import VlogCraftHandler
 from vlogcraft.ui.studio_service import (
     TaskContext,
     TaskManager,
+    _parse_trim_from_advice,
     _snap_trim_to_speech_bounds,
     create_project,
     generate_story_outline_for_project,
@@ -352,6 +353,25 @@ class TestUIWorkbench(unittest.TestCase):
                 self.assertNotIn("日常 Vlog", md_bundle["visual"]["intro_title"])
                 # Verify trim advice parsing trims long 22s B-roll down from 15+ minutes (49 * 22s)
                 self.assertLess(md_bundle["project"]["est_duration"], 400.0)
+
+                # Verify explicit range, mutually-exclusive alternative, and ambient drum audio fixes
+                self.assertEqual(_parse_trim_from_advice("核心干货+笑点（保留 0–22s 核心结论）", 31.76, 1.05), (0.0, 22.0))
+                t_rng = _parse_trim_from_advice("保留 3–4s", 24.72, 1.0)
+                self.assertAlmostEqual(t_rng[1] - t_rng[0], 3.5, delta=0.1)
+                self.assertEqual(_parse_trim_from_advice("建议保留完整问答主干，压缩到 ~55–65s", 110.31, 1.15), (0.0, 110.31))
+
+                beats_by_src = {
+                    b["src"]: b for b in md_bundle["script"]["beats"]
+                    if b.get("role") != "hook"
+                }
+                self.assertEqual(beats_by_src["IMG_0113.MOV"]["in"], 0.0)
+                self.assertGreaterEqual(beats_by_src["IMG_0113.MOV"]["out"], 21.8)
+                self.assertFalse(beats_by_src["IMG_0116.MOV"].get("disabled", False))
+                self.assertTrue(beats_by_src["IMG_0117.MOV"].get("disabled", False))
+                self.assertTrue(beats_by_src["IMG_0107.MOV"]["keep_audio"])
+                self.assertEqual(beats_by_src["IMG_0107.MOV"]["speed"], 1.0)
+                self.assertTrue(beats_by_src["IMG_0108.MOV"]["keep_audio"])
+                self.assertEqual(beats_by_src["IMG_0108.MOV"]["speed"], 1.0)
 
     def test_render_base_and_sample_chapter_end_to_end(self):
         repo_root = Path(__file__).resolve().parent.parent

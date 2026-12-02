@@ -861,6 +861,29 @@ def _parse_storyline_ledger_md(
     for sec in sections:
         sec["narrative"] = "\n".join(sec["bullets"])
 
+    # Auto-disable secondary mutually-exclusive alternatives (e.g. "与 0116 二选一")
+    kept_by_stem = {Path(r["filename"]).stem: r for r in ledger if r.get("keep")}
+    for r in ledger:
+        if not r.get("keep"):
+            continue
+        adv = r.get("advice", "")
+        if "二选一" not in adv:
+            continue
+        m_ref = re.search(r"与\s*(?:IMG_)?(\d{3,5})\s*二选一", adv)
+        ref_exists = False
+        if m_ref:
+            ref_num = m_ref.group(1)
+            cur_stem = Path(r["filename"]).stem
+            ref_exists = any(
+                stem != cur_stem
+                and (stem == ref_num or stem.endswith(f"_{ref_num}") or stem.endswith(ref_num))
+                and kept_r.get("keep")
+                for stem, kept_r in kept_by_stem.items()
+            )
+        if ref_exists or ("备选 B" in adv or "口播 B" in adv):
+            r["status"] = "optional"
+            r["keep"] = False
+
     # Short label for storyline switcher
     label = title.split("Vlog")[0].strip().rstrip("·").strip() or md_path.stem
     dropped_clips = [
@@ -928,12 +951,19 @@ def _parse_trim_from_advice(advice: str, full_dur: float, speed: float) -> Tuple
     spd = max(0.5, float(speed))
     adv = str(advice or "")
 
-    # 1. Explicit slice range like "0-20s" or "6–14s" (not preceded by "取 " duration ranges like "取 3–4s")
-    m_rng = re.search(r"(?:中段|截|片段)?\s*`?(\d+(?:\.\d+)?)\s*[–\-~]\s*(\d+(?:\.\d+)?)s", adv)
-    if m_rng and not re.search(r"(?:取|保留|备选)\s*\d+(?:\.\d+)?\s*[–\-~]", adv):
+    # 1. Explicit slice range like "0-20s" or "6–14s" (distinguished from target durations like "取 3–4s" / "压缩到 ~55–65s")
+    m_rng = re.search(r"`?(\d+(?:\.\d+)?)\s*[–\-~]\s*(\d+(?:\.\d+)?)s", adv)
+    if m_rng:
+        prefix_ctx = adv[max(0, m_rng.start() - 12):m_rng.start()]
         s0 = float(m_rng.group(1))
         e0 = float(m_rng.group(2))
-        if e0 > s0 + 0.5 and e0 <= dur + 0.5:
+        is_approx = bool(re.search(r"(?:压缩到|约|大概)\s*~?\s*$", prefix_ctx))
+        is_explicit = (
+            s0 == 0.0
+            or bool(re.search(r"(?:中段|截|片段|第)", prefix_ctx))
+            or ((e0 - s0) >= 4.0 and not bool(re.search(r"(?:取|备选|保留)\s*$", prefix_ctx)))
+        )
+        if not is_approx and is_explicit and e0 > s0 + 0.5 and e0 <= dur + 0.5:
             return round(s0, 2), round(min(dur, e0), 2)
 
     # 2. Tail slice like "保留后 8s" / "尾段 3s"
@@ -984,7 +1014,7 @@ def _snap_trim_to_speech_bounds(
     valid.sort(key=lambda x: x[0])
     is_trimmed = (start_s > 0.05) or (end_s < dur - 0.05)
     if is_trimmed:
-        overlapping = [v for v in valid if v[1] > start_s + 0.1 and v[0] < end_s - 0.1]
+        overlapping = [v for v in valid if v[1] > start_s + 0.35 and v[0] < end_s - 0.35]
         if not overlapping:
             mid = (start_s + end_s) / 2.0
             closest = min(valid, key=lambda v: abs(((v[0] + v[1]) / 2.0) - mid))
@@ -1052,9 +1082,18 @@ def _build_beats_from_storyline(
         spd = float(m_spd.group(1)) if m_spd else (1.5 if "空镜" in ctype else 1.05)
         spd = max(0.5, min(4.0, spd))
         is_broll = ("静音" in adv) or ("空镜" in ctype and "对话" not in ctype and "自述" not in ctype)
-        keep_audio = not is_broll
+        want_ambient_audio = (
+            "静音" not in adv
+            and (
+                any(k in adv for k in ("留少许现场", "现场鼓声", "保留原声", "留原声", "留现场声"))
+                or any(k in str(r.get("dialogue", "")) for k in ("非洲鼓声", "鼓点", "欢呼声", "现场歌舞"))
+            )
+        )
+        keep_audio = (not is_broll) or want_ambient_audio
+        if want_ambient_audio and not m_spd:
+            spd = 1.0
         c_in, c_out = _parse_trim_from_advice(adv, float(r["duration"]), spd)
-        if keep_audio and entries_by_file:
+        if not is_broll and keep_audio and entries_by_file:
             segs = entries_by_file.get(r["filename"], {}).get("segments", [])
             c_in, c_out = _snap_trim_to_speech_bounds(c_in, c_out, float(r["duration"]), segs)
         rot_hint = adv + " " + str(r.get("visual", ""))
@@ -1067,7 +1106,7 @@ def _build_beats_from_storyline(
             "in": c_in,
             "out": c_out,
             "speed": spd,
-            "dialogue": keep_audio,
+            "dialogue": not is_broll,
             "keep_audio": keep_audio,
             "rotate_180": is_rot,
             "disabled": not bool(r.get("keep", True)),

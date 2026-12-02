@@ -36,7 +36,7 @@ description: >-
 
 ## 阶段 5：C4 底片分级渲染与模块化 V1/S4 透明动效
 1. **基础底片分级渲染（`C4`）**：通过 `build_timeline_from_script(..., include_captions=False)` 生成时间线，设 `tl["color_profile"] = "c4_vivid"`，显式设置 `bgm` 的 `gain_db` / `speech_gain_db` 后调用 `render_timeline(tl, base_mp4, preview=False)`，并保存精确 `clip_starts`、`clip_durs` 至 `*_render_meta.json`。
-2. **渲染模块化 V1/S4 透明动效**：参照 [render_v2_overlays.mjs](../../../output/2026-11-24_full_vlog/render_v2_overlays.mjs) 通过 Chrome/Puppeteer 渲染 `1080×1920` 透明 ProRes 4444 `.mov`：开场标题微白闪（`3.6s`）、章节时间地点打卡（每章 `1` 个）、`N× ⏩` 加速标、3–5 处道具/菜品签、高光金句上方 `Hannotate SC` 吐槽贴纸（`top: 232px`）、`5.0s` 透明片尾及 `progress_bar.png` 进度微线。
+2. **渲染模块化 V1/S4 透明动效**：参照 [render_v2_overlays.mjs](../../../output/2026-11-24_full_vlog/render_v2_overlays.mjs) 通过 Chrome/Puppeteer 渲染 `1080×1920` 透明 ProRes 4444 `.mov`：开场标题微白闪（`3.6s`）、章节时间地点打卡（每章 `1` 个）、3–5 处道具/菜品签、高光金句上方 `Hannotate SC` 吐槽贴纸（`top: 232px`）、`5.0s` 透明片尾及 `progress_bar.png` 进度微线（已停用右上角倍速胶囊）。
 
 ## 阶段 6：FunASR 逐字重识别、S4 圆体字幕与音效合片
 1. 仅对 `keep_audio: true` 且非 `hook`/`outro` 片段调用 `transcribe_clips_with_funasr(..., max_chars=12, loudnorm_audio=True, use_vad=True)` 获取精确口播起止，结合 `clip_starts[idx]` 与品牌/方言 `FUNASR_CORRECTIONS` 逐句核对（单行 `<= 12` 字）。
@@ -48,5 +48,5 @@ description: >-
 2. **导出剪映草稿**：回写 `captions` 至 `*_timeline.json`，调用 `export_to_jianying_draft(tl, draft_name=...)` 导出。
 3. **三维度验收**：
    - [ ] **视觉复查**：抽取全片 12 点联系表 + 逐窗检查 `mosaic` / `rotate_180` / V1&S4 贴片位置 / C4 色彩；
-   - [ ] **音频实听**：抽取片头、高光金句、片尾淡出 `.wav` 用 `read_file` 实听确认 SFX 与混音自然；
+   - [ ] **音频实听**：抽取片头、高光金句、片尾淡出 `.wav` 用 `read_file` 实听确认 SFX 与混音自然，并逐段核查所有 `keep_audio: true` 片段首尾（含原片 `EOF` 末尾）切口，确保语义完整无半截话；
    - [ ] **量化与单测**：`loudnorm` 核查响度、`max_chars <= 12`、`.venv/bin/python -m unittest tests/test_vlogcraft.py` 全过。

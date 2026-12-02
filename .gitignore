@@ -1,5 +1,6 @@
 # === 个人原始素材与第三方对标视频（隐私与版权保护）===
 *vlog素材/
+*素材/
 抖音博主视频-*/
 library/materials/
 library/references/
@@ -50,6 +51,7 @@ tools/
 *.pth
 *.onnx
 *.safetensors
+*.docx
 
 # === Python / Node / macOS / IDE 缓存 ===
 __pycache__/
