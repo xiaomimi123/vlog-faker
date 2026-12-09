@@ -14,18 +14,29 @@ from ..eval.fidelity import evaluate_fidelity
 from ..templates.manager import get_template, list_templates
 from .studio_service import (
     TASKS,
+    add_review_note,
+    attach_source_dir_to_project,
+    build_director_handoff_prompt,
     create_project,
+    delete_review_note,
     export_project_jianying,
+    export_review_markdown,
     extract_clean_bgm_loop,
     generate_story_outline_for_project,
     get_batch_materials,
+    get_motion_presets,
     get_or_create_clip_thumb,
+    get_or_create_effect_frame,
     get_or_create_grid_frame,
+    get_project_timeline_map,
     get_workspace_overview,
     get_workspace_root,
     list_bgms,
+    list_review_notes,
     load_project_bundle,
+    remove_material_from_project,
     run_batch_asr_and_outline_task,
+    run_full_produce_task,
     run_funasr_captions_task,
     run_import_task,
     run_mux_final_task,
@@ -43,6 +54,8 @@ from .studio_service import (
     select_project_storyline,
     split_storyline_to_project,
     update_clip_tags,
+    update_review_note,
+    upload_material_stream,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -168,7 +181,7 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
         self.end_headers()
 
     def do_GET(self) -> None:
@@ -177,8 +190,15 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
         params = urllib.parse.parse_qs(url.query)
 
         try:
+            if path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+                return
             if path == "/api/workspace":
                 self.send_json(get_workspace_overview(self.root_dir))
+                return
+            if path == "/api/motion-presets":
+                self.send_json(get_motion_presets(self.root_dir))
                 return
             if path == "/api/bgms":
                 self.send_json(list_bgms(self.root_dir))
@@ -205,6 +225,24 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                 jpg = get_or_create_clip_thumb(self.root_dir, batch, fname, slot=slot)
                 self._serve_file(jpg, "image/jpeg")
                 return
+            if path == "/api/effect-frame":
+                vpath = params.get("video", [""])[0]
+                sec = float(params.get("sec", ["0.0"])[0])
+                rot = params.get("rotate_180", ["0"])[0] in ("1", "true", "True")
+                color = params.get("color", ["raw"])[0]
+                beauty = params.get("beauty", ["none"])[0]
+                spotlight = params.get("spotlight", ["none"])[0]
+                jpg = get_or_create_effect_frame(
+                    self.root_dir,
+                    vpath,
+                    sec=sec,
+                    rotate_180=rot,
+                    color_profile=color,
+                    beauty_mode=beauty,
+                    spotlight_mode=spotlight,
+                )
+                self._serve_file(jpg, "image/jpeg")
+                return
             if path == "/api/frame":
                 vpath = params.get("video", [""])[0]
                 sec = float(params.get("sec", ["0.0"])[0])
@@ -220,6 +258,34 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 target = safe_resolve(raw_p, self.root_dir)
                 self._serve_file(target)
+                return
+            if path.startswith("/api/projects/") and path.endswith("/timeline-map"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/timeline-map")])
+                self.send_json(get_project_timeline_map(self.root_dir, pid))
+                return
+            if path.startswith("/api/projects/") and path.endswith("/reviews/export"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/reviews/export")])
+                include_resolved = params.get("include_resolved", ["0"])[0] in ("1", "true", "True")
+                md_text = export_review_markdown(self.root_dir, pid, include_resolved=include_resolved)
+                if params.get("format", [""])[0] == "json":
+                    self.send_json({"markdown": md_text})
+                    return
+                content = md_text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{pid}_review_feedback.md"')
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if path.startswith("/api/projects/") and path.endswith("/reviews"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/reviews")])
+                self.send_json({"reviews": list_review_notes(self.root_dir, pid)})
+                return
+            if path.startswith("/api/projects/") and path.endswith("/handoff"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/handoff")])
+                stage = params.get("stage", ["story"])[0]
+                self.send_json({"prompt": build_director_handoff_prompt(self.root_dir, pid, stage=stage)})
                 return
             if path.startswith("/api/projects/") and path.endswith("/story/export"):
                 pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/story/export")])
@@ -264,6 +330,27 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         url = urllib.parse.urlparse(self.path)
         path = url.path
+        params = urllib.parse.parse_qs(url.query)
+
+        # Binary streaming upload route handled before JSON body parsing
+        m_upload = re.match(r"^/api/projects/([^/]+)/upload-materials$", path)
+        if m_upload:
+            try:
+                pid = urllib.parse.unquote(m_upload.group(1))
+                raw_fname = self.headers.get("X-Filename") or params.get("filename", [""])[0]
+                fname = urllib.parse.unquote(raw_fname)
+                content_len = int(self.headers.get("Content-Length", 0))
+                res = upload_material_stream(self.root_dir, pid, fname, self.rfile, content_len)
+                self.send_json(res)
+            except PermissionError as exc:
+                self.send_error_json(403, str(exc))
+            except FileNotFoundError as exc:
+                self.send_error_json(404, str(exc))
+            except ValueError as exc:
+                self.send_error_json(400, str(exc))
+            except Exception as exc:
+                self.send_error_json(500, str(exc))
+            return
 
         try:
             req_data = self._read_json_body()
@@ -279,6 +366,7 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                     req_data.get("batch_name", ""),
                     template_id=req_data.get("template_id", "laoma-vlog"),
                     title=req_data.get("title", ""),
+                    notes=req_data.get("notes", ""),
                 )
                 self.send_json(bundle)
                 return
@@ -411,6 +499,42 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 if action == "qa/checks":
                     self.send_json(save_qa_state(root, pid, req_data.get("checks", {})))
+                    return
+                if action == "attach-source-dir":
+                    res = attach_source_dir_to_project(
+                        root,
+                        pid,
+                        req_data.get("source_dir", ""),
+                        hardlink=bool(req_data.get("hardlink", True)),
+                    )
+                    self.send_json(res)
+                    return
+                if action == "remove-material":
+                    res = remove_material_from_project(root, pid, req_data.get("filename", ""))
+                    self.send_json(res)
+                    return
+                if action == "produce":
+                    prev = bool(req_data.get("preview", False))
+                    run_asr = bool(req_data.get("run_asr", True))
+                    lbl = "快速预览出片 (540p)" if prev else "高清终版出片 (1080p)"
+                    task = TASKS.submit(
+                        f"{lbl}（{pid}）",
+                        lambda ctx: run_full_produce_task(ctx, root, pid, preview=prev, run_asr=run_asr),
+                    )
+                    self.send_json({"task": task})
+                    return
+                if action == "reviews":
+                    self.send_json(add_review_note(root, pid, req_data))
+                    return
+                m_rev_upd = re.match(r"^reviews/([^/]+)/update$", action)
+                if m_rev_upd:
+                    nid = urllib.parse.unquote(m_rev_upd.group(1))
+                    self.send_json(update_review_note(root, pid, nid, req_data))
+                    return
+                m_rev_del = re.match(r"^reviews/([^/]+)/delete$", action)
+                if m_rev_del:
+                    nid = urllib.parse.unquote(m_rev_del.group(1))
+                    self.send_json(delete_review_note(root, pid, nid))
                     return
                 if action == "export-jianying":
                     self.send_json(export_project_jianying(root, pid, draft_name=req_data.get("draft_name")))

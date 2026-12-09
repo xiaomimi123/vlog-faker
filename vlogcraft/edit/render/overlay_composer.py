@@ -120,8 +120,8 @@ def build_overlay_schedule(
             if loc_idx >= 5:
                 break
 
-    # 3. Speed-ramp pills (top-right, max 4, speed >= 1.5)
-    if ov_flags.get("speed", True):
+    # 3. Speed-ramp pills (deprecated by default to avoid top-right player UI clash)
+    if ov_flags.get("speed", False):
         spd_idx = 0
         last_spd_t = -25.0
         for idx, b in enumerate(beats):

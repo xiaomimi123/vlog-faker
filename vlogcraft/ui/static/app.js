@@ -1,67 +1,63 @@
-// VlogCraft Studio · 五步极简暖白编辑室工作台（零外部依赖、零 Emoji）
+// VlogCraft · 极简暖白进度与审片工作台（零构建、零外链、零 Emoji）
 
-const STAGES = [
-  { id: 1, code: '01', name: '导入素材', sub: '选目录建档 · 联系表预览' },
-  { id: 2, code: '02', name: '故事与剧本', sub: '多故事线 · 梗概与选片' },
-  { id: 3, code: '03', name: '生成视频与包装', sub: '按剧本生成视频 · 配乐调色' },
-  { id: 4, code: '04', name: '字幕与合片', sub: 'FunASR 识别 · 校对 · 合片' },
-  { id: 5, code: '05', name: '封面与交付', sub: '竖版封面 · 剪映 · 质检' },
+const TABS = [
+  { id: 'footage', num: '1', label: '素材' },
+  { id: 'plan', num: '2', label: '方案' },
+  { id: 'effects', num: '3', label: '效果与出片' },
+  { id: 'review', num: '4', label: '审片' },
 ];
+
+const QUICK_CATS = ['剪辑切口', '字幕错字', '隐私打码', '动效贴纸', '声音BGM', '其他'];
 
 const state = {
   workspace: null,
-  activeStage: 1,
   projectId: null,
   bundle: null,
-
-  // Step 1: Import & Materials
-  showImportWizard: false,
-  importForm: {
-    source_dir: '',
-    custom_dir: '',
-    batch_name: '2026-11-25_daily_vlog',
-    project_name: '2026-11-25_daily_vlog',
-    template_id: 'laoma-vlog',
-    hardlink: true,
-    run_asr: false,
-  },
-  importTask: null,
-  selectedBatch: '',
   batchData: null,
-  materialFilter: 'all',
-  selectedClipIdx: 0,
+  timelineMap: null,
+  activeTab: 'review',
+  showArchived: false,
 
-  // Step 2: Story & Ledger
-  sampleChapter: '',
-  sampleTask: null,
-  outlineTask: null,
-  ledgerFilter: 'all',
-  showRawSynopsis: false,
+  // Upload & Attach
+  showAttachDir: false,
+  attachDir: '',
+  attachCustom: '',
+  uploadState: null,
 
-  // Step 3: Packaging & Base Render
-  renderBaseTask: null,
-  showPackagingMockup: false,
+  // Active Background Tasks
+  activeTask: null, // { kind, data }
+  outlineRunning: false,
 
-  // Step 4: Captions & Final Mux
-  asrTask: null,
-  muxTask: null,
-  showCorrections: false,
-  newCorrSrc: '',
-  newCorrDst: '',
+  // View 3: Effects Studio (5 categories + interactive before/after slider)
+  effectCategory: 'color', // subtitle | color | beauty | spotlight | motion
+  compareSplit: 50,
+  previewBeatIdx: -1,
 
-  // Step 5: Cover & Delivery
-  coverFeedMode: false,
+  // Review Studio
+  activeVideoRel: '',
+  playbackRate: 1.0,
+  curTime: 0,
+  curSegIdx: 0,
+  draft: {
+    scope: 'clip',
+    category: '剪辑切口',
+    comment: '',
+    time_s: 0,
+    beat_idx: null,
+    beat_no: null,
+    src: '',
+    chapter: '',
+    trim_range: '',
+    caption_text: '',
+    snapshot_b64: '',
+  },
+
+  // Cover preview cache (used inside Export modal)
   coverImages: { top: null, bottom: null },
-  qaTask: null,
-
-  // Global Sidebar & Drawers
-  showArchivedProjects: false,
-  activeDrawer: null,
-  tasksList: [],
 };
 
-function esc(str) {
-  return String(str ?? '')
+function esc(s) {
+  return String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
@@ -71,7 +67,14 @@ function esc(str) {
 function fmtTime(sec) {
   const s = Math.max(0, Number(sec) || 0);
   const m = Math.floor(s / 60);
-  const r = (s % 60).toFixed(2).padStart(5, '0');
+  const r = Math.floor(s % 60);
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function fmtTimeExact(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const r = (s % 60).toFixed(1).padStart(4, '0');
   return `${String(m).padStart(2, '0')}:${r}`;
 }
 
@@ -79,720 +82,524 @@ function getBeatSrcRel(beat) {
   if (!beat || !state.bundle) return '';
   const src = beat.src || '';
   if (src.includes('/')) return src;
-  const matDir = state.bundle.script.material_dir || `library/materials/${state.bundle.project.material_batch}`;
+  const matDir = state.bundle.script?.material_dir || `library/materials/${state.bundle.project.material_batch}`;
   return matDir ? `${matDir.replace(/\/$/, '')}/${src}` : src;
 }
 
-// ---------------- INIT & PROJECT LOADING ----------------
+function setBgStatus(running, label) {
+  const dot = document.getElementById('bgTaskDot');
+  const lbl = document.getElementById('bgTaskLabel');
+  if (dot) dot.className = running ? 'status-dot running' : 'status-dot';
+  if (lbl) lbl.textContent = label || (running ? '后台处理中...' : '后台空闲');
+}
+
+// ---------------- INIT & PROJECT SELECTION ----------------
 
 async function initApp() {
-  document.getElementById('btnNewBatch').innerHTML = `${vcIcon('plus', 14)} 新建批次 / 导入素材`;
-  document.getElementById('icoSliders').innerHTML = vcIcon('sliders', 14);
-  document.getElementById('icoTerminal').innerHTML = vcIcon('terminal', 14);
+  document.getElementById('btnNewTask').innerHTML = `${vcIcon('plus', 14)} 新建任务`;
+  window.addEventListener('keydown', onKeyDown);
 
   try {
     state.workspace = await VCApi.get('/api/workspace');
     if (state.workspace.source_dirs?.length) {
-      state.importForm.source_dir = state.workspace.source_dirs[0].rel_path;
+      state.attachDir = state.workspace.source_dirs[0].rel_path;
     }
     const projects = state.workspace.projects || [];
     if (projects.length) {
-      state.projectId = projects[0].id;
-    } else {
-      state.showImportWizard = true;
-    }
-    renderProjectSelector();
-    if (state.projectId) {
-      await loadProject(state.projectId);
-    } else if (state.workspace.batches?.length) {
-      await loadBatchMaterials(state.workspace.batches[0].name);
-      renderAll();
+      await selectTask(projects[0].id, { smartTab: true });
     } else {
       renderAll();
     }
   } catch (err) {
-    VCApi.toast(`初始化失败：${err.message}`, 'error');
+    VCApi.toast(`加载失败：${err.message}`, 'error');
     renderAll();
   }
 }
 
-async function refreshWorkspace() {
-  state.workspace = await VCApi.get('/api/workspace');
-  renderProjectSelector();
-}
-
-function onToggleArchived(checked) {
-  state.showArchivedProjects = Boolean(checked);
-  renderProjectSelector();
-}
-
-function renderProjectSelector() {
-  const sel = document.getElementById('projectSelect');
-  const bindEl = document.getElementById('projectBindingInfo');
-  const archWrap = document.getElementById('archivedToggleWrap');
-  const archLbl = document.getElementById('archivedToggleLabel');
-  const projects = state.workspace?.projects || [];
-  const archived = state.workspace?.archived_projects || [];
-
-  if (archWrap) {
-    if (archived.length > 0) {
-      archWrap.classList.remove('hidden');
-      if (archLbl) archLbl.textContent = `显示历史分段草稿 (${archived.length})`;
-    } else {
-      archWrap.classList.add('hidden');
-    }
-  }
-
-  if (!projects.length && (!state.showArchivedProjects || !archived.length)) {
-    sel.innerHTML = '<option value="">暂无整集项目（请先导入素材）</option>';
-    if (bindEl) bindEl.textContent = '';
-    return;
-  }
-
-  const fmtOpt = p => {
-    const cnt = p.material_clip_count ? ` (${p.material_clip_count}条)` : '';
-    return `<option value="${esc(p.id)}" ${p.id === state.projectId ? 'selected' : ''}>${esc(p.id)} · ${esc(p.title.slice(0, 16))}${cnt}</option>`;
-  };
-
-  let html = projects.map(fmtOpt).join('');
-  if (state.showArchivedProjects && archived.length) {
-    html += `<optgroup label="历史分段与实验草稿">${archived.map(fmtOpt).join('')}</optgroup>`;
-  }
-  sel.innerHTML = html;
-
-  const cur = [...projects, ...archived].find(p => p.id === state.projectId) || projects[0];
-  if (bindEl && cur) {
-    bindEl.textContent = cur.material_batch
-      ? `绑定素材：${cur.material_batch}（共 ${cur.material_clip_count || 0} 条）`
-      : '';
+function onKeyDown(evt) {
+  if (state.activeTab !== 'review') return;
+  const tag = (evt.target?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if (evt.key === 'n' || evt.key === 'N') {
+    evt.preventDefault();
+    lockReviewMoment(true);
   }
 }
 
-async function onSelectProject(pid) {
-  if (!pid) return;
-  await loadProject(pid);
+function pickSmartTab(bundle) {
+  if (!bundle) return 'footage';
+  if (bundle.project.final_mp4_rel || bundle.project.base_mp4_rel) return 'review';
+  if (bundle.story.synopsis || (bundle.story.ledger || []).length || (bundle.script?.beats || []).length) return 'effects';
+  if ((bundle.project.material_clip_count || 0) > 0) return 'plan';
+  return 'footage';
 }
 
-async function loadProject(pid) {
+async function selectTask(pid, opts = {}) {
   try {
     state.projectId = pid;
     state.bundle = await VCApi.get(`/api/projects/${encodeURIComponent(pid)}`);
-    const acts = state.bundle.story?.acts || [];
-    state.sampleChapter = acts[0]?.name || '';
-    const batch = state.bundle.project?.material_batch || state.workspace?.batches?.[0]?.name || '';
-    if (batch) {
-      await loadBatchMaterials(batch);
-    }
-    const tplBadge = document.getElementById('tplBadge');
-    if (tplBadge) tplBadge.textContent = (state.bundle.project.template_id || 'laoma').replace('-vlog', '');
-    renderProjectSelector();
+    const batch = state.bundle.project.material_batch || '';
+    state.batchData = batch
+      ? await VCApi.get(`/api/materials/${encodeURIComponent(batch)}`).catch(() => ({ batch, count: 0, total_duration: 0, clips: [] }))
+      : { batch: '', count: 0, total_duration: 0, clips: [] };
+    state.timelineMap = await VCApi.get(`/api/projects/${encodeURIComponent(pid)}/timeline-map`).catch(() => null);
+
+    const vers = state.bundle.versions || [];
+    state.activeVideoRel = state.bundle.project.final_mp4_rel || vers[0]?.rel_path || state.bundle.project.base_mp4_rel || '';
+    state.curTime = 0;
+    state.curSegIdx = (state.timelineMap?.segments?.length) ? 0 : -1;
+    state.previewBeatIdx = -1;
+    state.compareSplit = 50;
+    resetDraftToSegment(state.timelineMap?.segments?.[0] || null);
+
+    if (opts.tab) state.activeTab = opts.tab;
+    else if (opts.smartTab) state.activeTab = pickSmartTab(state.bundle);
+
     renderAll();
   } catch (err) {
-    VCApi.toast(`加载项目失败：${err.message}`, 'error');
+    VCApi.toast(`切换任务失败：${err.message}`, 'error');
   }
 }
 
-async function loadBatchMaterials(batchName) {
-  state.selectedBatch = batchName;
-  state.selectedClipIdx = 0;
+async function syncWorkspace(showToast = true) {
   try {
-    state.batchData = await VCApi.get(`/api/materials/${encodeURIComponent(batchName)}`);
+    state.workspace = await VCApi.get('/api/workspace');
+    if (state.projectId) {
+      await selectTask(state.projectId, { smartTab: false });
+    } else {
+      renderAll();
+    }
+    if (showToast) VCApi.toast('已同步最新进度', 'ok');
   } catch (err) {
-    state.batchData = null;
+    VCApi.toast(`同步失败：${err.message}`, 'error');
   }
+}
+
+function switchTab(tabId) {
+  state.activeTab = tabId;
+  renderTopBar();
+  renderView();
+}
+
+function toggleArchivedList() {
+  state.showArchived = !state.showArchived;
+  renderTaskRail();
 }
 
 function renderAll() {
-  renderNav();
-  renderHeader();
-  renderStage();
+  renderTaskRail();
+  renderTopBar();
+  renderView();
 }
 
-function goStage(id) {
-  state.activeStage = id;
-  renderAll();
-}
+// ---------------- LEFT TASK RAIL ----------------
 
-function openImportWizard() {
-  state.activeStage = 1;
-  state.showImportWizard = true;
-  renderAll();
-}
+function renderTaskRail() {
+  const listEl = document.getElementById('taskList');
+  const archBtn = document.getElementById('archivedBtn');
+  const projects = state.workspace?.projects || [];
+  const archived = state.workspace?.archived_projects || [];
 
-// ---------------- NAVIGATION & HEADER ----------------
+  if (archBtn) {
+    if (archived.length > 0) {
+      archBtn.classList.remove('hidden');
+      archBtn.textContent = state.showArchived ? `收起历史草稿 (${archived.length})` : `查看历史草稿 (${archived.length})`;
+    } else {
+      archBtn.classList.add('hidden');
+    }
+  }
 
-function renderNav() {
-  const nav = document.getElementById('verticalNav');
-  const p = state.bundle?.project;
-  const doneMap = {
-    1: Boolean(state.batchData?.count),
-    2: Boolean(state.bundle?.story?.synopsis),
-    3: Boolean(p?.base_mp4_rel),
-    4: Boolean(state.bundle?.captions?.length && p?.final_mp4_rel),
-    5: Boolean(p?.final_mp4_rel && state.bundle?.cover?.exported_clean),
-  };
+  const shown = state.showArchived ? [...projects, ...archived] : projects;
+  if (!shown.length) {
+    listEl.innerHTML = '<div class="dim" style="padding:20px 10px;text-align:center;font-size:12px;">点击上方「新建任务」开始</div>';
+    return;
+  }
 
-  nav.innerHTML = STAGES.map(s => {
-    const active = s.id === state.activeStage;
-    const done = doneMap[s.id];
-    const badgeBg = active ? 'var(--brand)' : (done ? 'var(--ok-soft)' : 'var(--bg-hover)');
-    const badgeFg = active ? '#FFFFFF' : (done ? 'var(--ok)' : 'var(--ink-muted)');
+  listEl.innerHTML = shown.map(p => {
+    const active = p.id === state.projectId;
+    let statusText = '待加素材';
+    if (p.has_final) statusText = '已出片';
+    else if (p.has_base) statusText = '已有底片';
+    else if (p.has_story) statusText = '已有方案';
+    else if (p.material_clip_count > 0) statusText = `${p.material_clip_count} 条素材`;
+
     return `
-      <button class="nav-item ${active ? 'active' : ''}" onclick="goStage(${s.id})">
-        <span class="nav-badge mono" style="background:${badgeBg};color:${badgeFg};">
-          ${done && !active ? vcIcon('check', 13) : s.code}
-        </span>
-        <span style="min-width:0;flex:1;">
-          <span style="display:block;font-size:12px;font-weight:600;" class="truncate">${s.name}</span>
-          <span style="display:block;font-size:10px;" class="dim truncate">${s.sub}</span>
-        </span>
+      <button class="task-item ${active ? 'active' : ''}" onclick="selectTask('${esc(p.id)}', { smartTab: true })">
+        <div class="task-item-title truncate">${esc(p.title)}</div>
+        <div class="task-item-meta">
+          <span>${esc(statusText)}</span>
+          ${p.open_review_count > 0 ? `<span class="pill-count mono">${p.open_review_count} 待改</span>` : ''}
+        </div>
       </button>
     `;
   }).join('');
 }
 
-function renderHeader() {
-  const s = STAGES.find(x => x.id === state.activeStage) || STAGES[0];
-  const p = state.bundle?.project;
-  const baseReady = Boolean(p?.base_mp4_rel && p?.base_matches_storyline);
-  const step3Primary = baseReady
-    ? `<button class="btn btn-primary" onclick="goStage(4)">下一步：字幕与合片 ${vcIcon('arrowRight', 13)}</button>`
-    : `<button class="btn btn-primary" onclick="startRenderBase(true)">${vcIcon('play', 13)} 根据剧本生成视频 (预览)</button>`;
+// ---------------- TOP BAR ----------------
 
-  const actionsByStage = {
-    1: `
-      <button class="btn btn-secondary" onclick="state.showImportWizard=!state.showImportWizard;renderStage()">
-        ${state.showImportWizard ? '收起导入面板' : '导入新素材'}
-      </button>
-      <button class="btn btn-primary" onclick="goStage(2)">下一步：故事与剧本 ${vcIcon('arrowRight', 13)}</button>
-    `,
-    2: `
-      <button class="btn btn-secondary" onclick="saveStoryOutline()">${vcIcon('save', 13)} 保存勾选与梗概</button>
-      <button class="btn btn-primary" onclick="saveStoryOutline(true)">保存剧本，去生成视频 ${vcIcon('arrowRight', 13)}</button>
-    `,
-    3: `
-      <button class="btn btn-secondary" onclick="savePackagingConfig()">${vcIcon('save', 13)} 保存包装设置</button>
-      ${step3Primary}
-    `,
-    4: `
-      <button class="btn btn-secondary" onclick="saveCaptionsToServer()">${vcIcon('save', 13)} 保存字幕</button>
-      <button class="btn btn-primary" onclick="startMuxFinal()">一键合成终版成片</button>
-    `,
-    5: `
-      <button class="btn btn-secondary" onclick="exportJianYing()">${vcIcon('scissors', 13)} 导出剪映草稿</button>
-      <button class="btn btn-primary" onclick="startQaEval()">${vcIcon('shieldCheck', 13)} 一键质检</button>
-    `,
-  };
-
-  document.getElementById('pageHeader').innerHTML = `
-    <div class="header-left">
-      <span class="tag tag-neutral mono" style="font-size:11px;">${s.code}</span>
-      <span style="font-size:14px;font-weight:600;">${s.name}</span>
-      <span class="dim">·</span>
-      <span class="muted truncate" style="font-size:12px;">${s.sub}</span>
-    </div>
-    <div class="header-actions">${actionsByStage[state.activeStage] || ''}</div>
-  `;
-}
-
-function renderStage() {
-  const el = document.getElementById('stageContainer');
-  if (state.activeStage === 1) el.innerHTML = renderStage1();
-  else if (state.activeStage === 2) el.innerHTML = renderStage2();
-  else if (state.activeStage === 3) el.innerHTML = renderStage3();
-  else if (state.activeStage === 4) el.innerHTML = renderStage4();
-  else if (state.activeStage === 5) { el.innerHTML = renderStage5(); setTimeout(renderCoverCanvasPreview, 0); }
-}
-
-// ---------------- STEP 01: IMPORT & MATERIALS ----------------
-
-function renderStage1() {
-  const srcDirs = state.workspace?.source_dirs || [];
-  const batches = state.workspace?.batches || [];
-  const bd = state.batchData || { count: 0, total_duration: 0, hdr_count: 0, privacy_count: 0, rotate_count: 0, cover_count: 0, clips: [] };
-  const clips = bd.clips || [];
-  const filtered = clips.filter(c => {
-    if (state.materialFilter === 'all') return true;
-    if (state.materialFilter === 'dialogue') return Boolean(c.full_text) || c.has_audio;
-    if (state.materialFilter === 'privacy') return c.privacy;
-    if (state.materialFilter === 'rotate') return c.rotate_180;
-    if (state.materialFilter === 'cover') return c.cover_candidate;
-    return true;
-  });
-  const selClip = clips[state.selectedClipIdx] || filtered[0] || null;
-  const impTask = state.importTask;
-
-  return `
-    <div class="stack-lg">
-      ${state.showImportWizard ? `
-        <section class="surface pad-lg stack-md">
-          <div class="row-between" style="padding-bottom:10px;border-bottom:1px solid var(--border-soft);">
-            <div>
-              <div style="font-size:14px;font-weight:600;">导入新素材并自动生成故事大纲</div>
-              <div class="muted" style="font-size:12px;">选择源文件夹 -> 填写项目名 -> 自动探测规格、生成三帧联系表并整理故事剧本</div>
-            </div>
-            <button class="btn btn-secondary btn-sm" onclick="state.showImportWizard=false;renderStage()">收起</button>
-          </div>
-
-          <div class="grid-3">
-            <div class="stack-sm">
-              <label class="field-label">1. 选择原始素材文件夹</label>
-              <select class="select" onchange="state.importForm.source_dir=this.value;renderStage()">
-                ${srcDirs.map(d => `<option value="${esc(d.rel_path)}" ${state.importForm.source_dir === d.rel_path ? 'selected' : ''}>${esc(d.name)}（${d.clip_count} 条）</option>`).join('')}
-                <option value="__custom__" ${state.importForm.source_dir === '__custom__' ? 'selected' : ''}>手动输入文件夹路径...</option>
-              </select>
-              ${state.importForm.source_dir === '__custom__' ? `
-                <input class="input input-white mono" value="${esc(state.importForm.custom_dir)}" placeholder="例如：11月25日vlog素材" oninput="state.importForm.custom_dir=this.value" />
-              ` : ''}
-            </div>
-
-            <div class="stack-sm">
-              <label class="field-label">2. 命名本项目与对标风格</label>
-              <input class="input mono" value="${esc(state.importForm.batch_name)}" placeholder="例如：2026-11-25_daily_vlog" oninput="state.importForm.batch_name=this.value;state.importForm.project_name=this.value" />
-              <select class="select" onchange="state.importForm.template_id=this.value">
-                ${(state.workspace?.templates || []).map(t => `<option value="${esc(t.id)}" ${state.importForm.template_id === t.id ? 'selected' : ''}>风格模板：${esc(t.name)}</option>`).join('')}
-              </select>
-            </div>
-
-            <div class="stack-sm" style="justify-content:space-between;">
-              <div class="stack-sm">
-                <label class="field-label">3. 导入选项</label>
-                <label class="row-gap" style="cursor:pointer;font-size:12px;">
-                  <input type="checkbox" ${state.importForm.hardlink ? 'checked' : ''} onchange="state.importForm.hardlink=this.checked" />
-                  <span>硬链接入库（省空间，秒级完成）</span>
-                </label>
-                <label class="row-gap" style="cursor:pointer;font-size:12px;">
-                  <input type="checkbox" ${state.importForm.run_asr ? 'checked' : ''} onchange="state.importForm.run_asr=this.checked" />
-                  <span>立即执行全量中文语音识别</span>
-                </label>
-              </div>
-              <button class="btn btn-primary btn-full" onclick="startImportBatch()" ${impTask && impTask.status === 'running' ? 'disabled' : ''}>
-                ${vcIcon('rotateCw', 13)} ${impTask && impTask.status === 'running' ? '正在导入建档...' : '开始导入并建档'}
-              </button>
-            </div>
-          </div>
-
-          ${impTask ? `
-            <div class="subtle pad-md stack-sm">
-              <div class="row-between">
-                <span style="font-weight:600;">${esc(impTask.step || '执行中')}</span>
-                <span class="mono muted">${impTask.progress || 0}%</span>
-              </div>
-              <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${impTask.progress || 0}%"></div></div>
-              <div class="mono muted" style="font-size:11px;max-height:64px;overflow-y:auto;">${(impTask.logs || []).slice(-3).map(esc).join('<br>')}</div>
-            </div>
-          ` : ''}
-        </section>
-      ` : ''}
-
-      <!-- Compact Summary Strip -->
-      <div class="surface pad-md row-between">
-        <div class="row-gap">
-          <span style="font-weight:600;">素材批次：</span>
-          <select class="select" style="width:220px;" onchange="onChangeBatch(this.value)">
-            ${batches.map(b => `<option value="${esc(b.name)}" ${b.name === state.selectedBatch ? 'selected' : ''}>${esc(b.name)}（${b.clip_count} 条）</option>`).join('')}
-          </select>
-          <span class="tag tag-neutral mono">总长 ${fmtTime(bd.total_duration)}</span>
-          <span class="tag tag-info mono">HDR ${bd.hdr_count}/${bd.count}</span>
-          ${bd.privacy_count ? `<span class="tag tag-warn mono">隐私 ${bd.privacy_count}</span>` : ''}
-          ${bd.rotate_count ? `<span class="tag tag-neutral mono">倒拍 ${bd.rotate_count}</span>` : ''}
-        </div>
-        <span class="muted mono" style="font-size:11px;">共 ${bd.count} 条原始素材</span>
+function renderTopBar() {
+  const bar = document.getElementById('topBar');
+  if (!state.bundle) {
+    bar.innerHTML = `
+      <div class="topbar-title muted">欢迎使用 VlogCraft</div>
+      <div></div>
+      <div class="topbar-right">
+        <button class="btn btn-primary btn-sm" onclick="openNewTaskModal()">${vcIcon('plus', 12)} 新建任务</button>
       </div>
-
-      <div class="grid-12">
-        <div class="col-8 surface pad-md stack-md">
-          <div class="row-between">
-            <div class="row-gap">
-              ${[
-                ['all', `全部 (${clips.length})`],
-                ['dialogue', '含人声'],
-                ['privacy', '隐私标记'],
-                ['rotate', '倒拍'],
-                ['cover', '封面候选'],
-              ].map(([k, lbl]) => `
-                <button class="btn btn-sm ${state.materialFilter === k ? 'btn-primary' : 'btn-secondary'}" onclick="state.materialFilter='${k}';renderStage()">${lbl}</button>
-              `).join('')}
-            </div>
-            <span class="muted" style="font-size:11px;">点击素材卡可预览原片并打标</span>
-          </div>
-
-          ${filtered.length === 0 ? '<div class="subtle pad-lg muted" style="text-align:center;">当前筛选下暂无素材</div>' : `
-            <div class="grid-2 scroll-y">
-              ${filtered.map(c => {
-                const realIdx = clips.indexOf(c);
-                const active = selClip && selClip.filename === c.filename;
-                return `
-                  <div onclick="state.selectedClipIdx=${realIdx};renderStage()" class="subtle pad-sm stack-sm ${active ? 'card-active' : ''}" style="cursor:pointer;">
-                    <div class="thumb-strip">
-                      ${[0, 1, 2].map(slot => `
-                        <div class="thumb-cell">
-                          <img loading="lazy" src="/api/thumb?batch=${encodeURIComponent(state.selectedBatch)}&file=${encodeURIComponent(c.filename)}&slot=${slot}" alt="${esc(c.filename)}" />
-                          <span class="thumb-lbl mono">${slot === 0 ? '首' : slot === 1 ? '中' : '尾'}</span>
-                        </div>
-                      `).join('')}
-                    </div>
-                    <div class="row-between">
-                      <span class="mono" style="font-weight:600;">${esc(c.filename)}</span>
-                      <span class="mono muted" style="font-size:11px;">${c.duration}s</span>
-                    </div>
-                    <div class="muted truncate" style="font-size:11px;">${esc(c.full_text || '（无语音 / 环境空镜）')}</div>
-                    <div class="row-gap" style="gap:5px;">
-                      ${c.rotate_180 ? `<span class="tag tag-neutral">${vcIcon('rotateCw', 10)} 倒拍</span>` : ''}
-                      ${c.privacy ? `<span class="tag tag-warn">${vcIcon('alert', 10)} 隐私</span>` : ''}
-                      ${c.cover_candidate ? `<span class="tag tag-ok">${vcIcon('star', 10)} 封面</span>` : ''}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </div>
-
-        <div class="col-4 surface pad-md stack-md" style="height:fit-content;">
-          ${selClip ? `
-            <div class="row-between" style="padding-bottom:8px;border-bottom:1px solid var(--border-soft);">
-              <span class="mono" style="font-size:14px;font-weight:600;">${esc(selClip.filename)}</span>
-              <span class="mono muted" style="font-size:11px;">${selClip.duration}s · ${selClip.is_hdr ? 'HDR' : 'SDR'}</span>
-            </div>
-
-            <video class="preview-player" controls preload="metadata" src="/api/media?path=${encodeURIComponent(selClip.rel_path)}" style="max-height:280px;"></video>
-
-            <div class="subtle pad-sm stack-sm">
-              <div style="font-weight:600;font-size:12px;">转写内容</div>
-              <div style="font-size:12px;line-height:1.6;">${esc(selClip.full_text || '暂无语音转写')}</div>
-            </div>
-
-            <div class="subtle pad-sm stack-sm">
-              <div style="font-weight:600;font-size:12px;">快捷打标</div>
-              <label class="row-between" style="cursor:pointer;">
-                <span>画面倒拍（自动翻转 180°）</span>
-                <input type="checkbox" ${selClip.rotate_180 ? 'checked' : ''} onchange="toggleClipTag('${esc(selClip.filename)}','rotate_180',this.checked)" />
-              </label>
-              <label class="row-between" style="cursor:pointer;">
-                <span>包含隐私信息（车牌 / 二维码）</span>
-                <input type="checkbox" ${selClip.privacy ? 'checked' : ''} onchange="toggleClipTag('${esc(selClip.filename)}','privacy',this.checked)" />
-              </label>
-              <label class="row-between" style="cursor:pointer;">
-                <span>适合做封面图</span>
-                <input type="checkbox" ${selClip.cover_candidate ? 'checked' : ''} onchange="toggleClipTag('${esc(selClip.filename)}','cover_candidate',this.checked)" />
-              </label>
-            </div>
-          ` : '<div class="muted pad-lg">请选择左侧素材查看详情</div>'}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-async function onChangeBatch(batchName) {
-  await loadBatchMaterials(batchName);
-  renderStage();
-}
-
-async function toggleClipTag(filename, key, val) {
-  try {
-    await VCApi.post(`/api/materials/${encodeURIComponent(state.selectedBatch)}/tags`, {
-      filename,
-      tags: { [key]: val },
-    });
-    await loadBatchMaterials(state.selectedBatch);
-    renderStage();
-    VCApi.toast('已保存标记', 'ok');
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
-}
-
-async function startImportBatch() {
-  const f = state.importForm;
-  const srcDir = f.source_dir === '__custom__' ? f.custom_dir.trim() : f.source_dir;
-  if (!srcDir || !f.batch_name.trim()) {
-    VCApi.toast('请先选择源文件夹并填写名称', 'error');
+    `;
     return;
   }
+
+  const sd = state.bundle.project.stage_done || {};
+  const doneByTab = {
+    footage: Boolean(sd['2']),
+    plan: Boolean(sd['3']),
+    effects: Boolean(sd['5']),
+    review: Boolean(sd['6']),
+  };
+  const openRevs = state.bundle.reviews_summary?.open || 0;
+
+  bar.innerHTML = `
+    <div class="topbar-title truncate">${esc(state.bundle.story.title)}</div>
+
+    <div class="step-tabs">
+      ${TABS.map(t => {
+        const active = t.id === state.activeTab;
+        const done = doneByTab[t.id];
+        const badge = (t.id === 'review' && openRevs > 0) ? ` · ${openRevs}` : '';
+        return `
+          <button class="step-tab ${active ? 'active' : (done ? 'done' : '')}" onclick="switchTab('${t.id}')">
+            <span class="step-dot"></span>
+            <span>${t.num}. ${t.label}${badge}</span>
+          </button>
+        `;
+      }).join('')}
+    </div>
+
+    <div class="topbar-right">
+      <button class="btn btn-subtle btn-sm" onclick="syncWorkspace(true)" title="同步 AI 导演的最新改动">
+        ${vcIcon('rotateCw', 13)} 刷新
+      </button>
+      <button class="btn btn-ghost btn-sm" onclick="openExportModal()">
+        ${vcIcon('download', 13)} 交付导出
+      </button>
+    </div>
+  `;
+}
+
+// ---------------- MAIN VIEW ROUTER ----------------
+
+function renderView() {
+  const el = document.getElementById('stageView');
+  if (!state.bundle) {
+    el.style.padding = '24px 28px';
+    el.innerHTML = `
+      <div class="container-md" style="padding-top:80px;text-align:center;">
+        <div style="font-size:20px;font-weight:700;margin-bottom:8px;">从新建一个 Vlog 任务开始</div>
+        <div class="muted" style="margin-bottom:20px;">放进素材 → AI 出方案 → 选效果出片 → 边看片边留审稿意见</div>
+        <button class="btn btn-primary" onclick="openNewTaskModal()">${vcIcon('plus', 14)} 新建第一个任务</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.activeTab === 'review') {
+    el.style.padding = '0';
+    el.innerHTML = renderReviewView();
+    setTimeout(bindReviewPlayer, 0);
+  } else {
+    el.style.padding = '24px 28px';
+    if (state.activeTab === 'footage') el.innerHTML = renderFootageView();
+    else if (state.activeTab === 'plan') el.innerHTML = renderPlanView();
+    else if (state.activeTab === 'effects') el.innerHTML = renderEffectsView();
+  }
+}
+
+// ---------------- VIEW 1: FOOTAGE ----------------
+
+function renderFootageView() {
+  const bd = state.batchData || { count: 0, total_duration: 0, clips: [] };
+  const clips = bd.clips || [];
+  const srcDirs = state.workspace?.source_dirs || [];
+  const up = state.uploadState;
+
+  return `
+    <div class="container-lg stack-lg">
+      <!-- Clean Dropzone -->
+      <div
+        id="dropzone"
+        class="dropzone"
+        onclick="document.getElementById('filePicker').click()"
+        ondragover="event.preventDefault();this.classList.add('dragover')"
+        ondragleave="this.classList.remove('dragover')"
+        ondrop="onDropFiles(event)"
+      >
+        <input id="filePicker" type="file" multiple accept=".mp4,.mov,.mkv,.m4v,video/*" class="hidden" onchange="uploadFiles(this.files)" />
+        <div style="color:var(--accent);margin-bottom:6px;">${vcIcon('upload', 22)}</div>
+        <div style="font-size:14px;font-weight:600;">把视频拖到这里，或点击选择本地文件</div>
+        <div class="muted" style="font-size:12px;margin-top:4px;">支持 .mov / .mp4 多选直传，随时追加</div>
+      </div>
+
+      ${up ? `
+        <div class="card stack-sm" style="padding:14px 18px;">
+          <div class="row-between">
+            <span style="font-weight:500;">正在上传 (${up.index}/${up.total})：${esc(up.name)}</span>
+            <span class="mono muted">${up.pct}%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${up.pct}%"></div></div>
+        </div>
+      ` : ''}
+
+      <!-- Quiet Link Existing Folder Option -->
+      <div class="row-between">
+        <div class="row">
+          <span style="font-weight:600;">已加入素材（${clips.length} 条 · ${fmtTime(bd.total_duration)}）</span>
+          <button class="btn btn-subtle btn-sm" onclick="state.showAttachDir=!state.showAttachDir;renderView()">
+            ${vcIcon('folder', 12)} ${state.showAttachDir ? '收起' : '关联本机已有文件夹'}
+          </button>
+        </div>
+        <div class="row">
+          <button class="btn btn-ghost btn-sm" onclick="copyHandoff('story')" ${clips.length === 0 ? 'disabled' : ''}>
+            ${vcIcon('copy', 12)} 交给 AI 出方案
+          </button>
+          <button class="btn btn-primary btn-sm" onclick="switchTab('plan')" ${clips.length === 0 ? 'disabled' : ''}>
+            下一步：看方案 ${vcIcon('arrowRight', 12)}
+          </button>
+        </div>
+      </div>
+
+      ${state.showAttachDir ? `
+        <div class="card row" style="padding:14px 16px;">
+          <select class="select" style="flex:1;min-width:220px;" onchange="state.attachDir=this.value;renderView()">
+            ${srcDirs.map(d => `<option value="${esc(d.rel_path)}" ${state.attachDir === d.rel_path ? 'selected' : ''}>${esc(d.name)}（${d.clip_count} 条）</option>`).join('')}
+            <option value="__custom__" ${state.attachDir === '__custom__' ? 'selected' : ''}>手动输入文件夹路径...</option>
+          </select>
+          ${state.attachDir === '__custom__' ? `<input class="input mono" style="width:200px;" value="${esc(state.attachCustom)}" placeholder="例如：12月1号素材" oninput="state.attachCustom=this.value" />` : ''}
+          <button class="btn btn-primary btn-sm" onclick="attachFolder()">秒级关联</button>
+        </div>
+      ` : ''}
+
+      <!-- Minimal 4-Column Thumbnail Wall -->
+      ${clips.length === 0 ? `
+        <div class="muted" style="text-align:center;padding:48px 0;">还没有素材，拖入几段日常拍摄视频即可开始。</div>
+      ` : `
+        <div class="clip-grid">
+          ${clips.map(c => `
+            <div class="clip-tile" onclick="openVideoModal('${esc(c.filename)}','${esc(c.rel_path)}')">
+              <div class="clip-thumb">
+                <img loading="lazy" src="/api/thumb?batch=${encodeURIComponent(bd.batch)}&file=${encodeURIComponent(c.filename)}&slot=1" alt="${esc(c.filename)}" />
+                <span class="clip-dur mono">${c.duration}s</span>
+                <button class="clip-rm" title="移除" onclick="event.stopPropagation();removeClip('${esc(c.filename)}')">×</button>
+              </div>
+              <div class="clip-meta">
+                <div class="mono truncate" style="font-size:11.5px;font-weight:600;">${esc(c.filename)}</div>
+                <div class="dim truncate" style="font-size:11px;margin-top:2px;">${esc(c.full_text || '环境画面')}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function onDropFiles(evt) {
+  evt.preventDefault();
+  evt.currentTarget.classList.remove('dragover');
+  if (evt.dataTransfer?.files?.length) uploadFiles(evt.dataTransfer.files);
+}
+
+async function uploadFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length || !state.projectId) return;
+  let okCnt = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    state.uploadState = { name: f.name, index: i + 1, total: files.length, pct: 0 };
+    renderView();
+    try {
+      await VCApi.uploadFile(
+        `/api/projects/${encodeURIComponent(state.projectId)}/upload-materials`,
+        f,
+        pct => { state.uploadState = { name: f.name, index: i + 1, total: files.length, pct }; renderView(); }
+      );
+      okCnt += 1;
+    } catch (err) {
+      VCApi.toast(`${f.name} 上传失败：${err.message}`, 'error');
+    }
+  }
+  state.uploadState = null;
+  if (okCnt > 0) {
+    VCApi.toast(`已加入 ${okCnt} 条素材`, 'ok');
+    await syncWorkspace(false);
+  } else {
+    renderView();
+  }
+}
+
+async function attachFolder() {
+  const dir = state.attachDir === '__custom__' ? state.attachCustom.trim() : state.attachDir;
+  if (!dir) return VCApi.toast('请先选择文件夹', 'error');
   try {
-    const res = await VCApi.post('/api/import', {
-      source_dir: srcDir,
-      batch_name: f.batch_name.trim(),
-      project_name: f.project_name.trim() || f.batch_name.trim(),
-      template_id: f.template_id,
-      hardlink: f.hardlink,
-      run_asr: f.run_asr,
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/attach-source-dir`, {
+      source_dir: dir,
+      hardlink: true,
     });
-    state.importTask = res.task;
-    renderStage();
-    VCApi.pollTask(
-      res.task.id,
-      (t) => { state.importTask = t; renderStage(); },
-      async (t) => {
-        state.importTask = null;
-        state.showImportWizard = false;
-        VCApi.toast(`导入完成：共 ${t.result?.count || 0} 条素材`, 'ok');
-        await refreshWorkspace();
-        if (t.result?.project_id) {
-          await loadProject(t.result.project_id);
-        } else {
-          renderStage();
-        }
-      },
-      (t) => {
-        state.importTask = t;
-        VCApi.toast(`导入失败：${t.error}`, 'error');
-        renderStage();
-      }
-    );
+    state.showAttachDir = false;
+    VCApi.toast(`已关联 ${res.added} 条新素材`, 'ok');
+    await syncWorkspace(false);
   } catch (err) {
     VCApi.toast(err.message, 'error');
   }
 }
 
-// ---------------- STEP 02: STORY & LEDGER ----------------
+async function removeClip(filename) {
+  if (!confirm(`从当前任务移除「${filename}」？`)) return;
+  try {
+    await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/remove-material`, { filename });
+    VCApi.toast(`已移除 ${filename}`, 'ok');
+    await syncWorkspace(false);
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
 
-function renderStage2() {
+// ---------------- VIEW 2: STORY & PLAN ----------------
+
+function renderPlanView() {
   const b = state.bundle;
-  if (!b) return '<div class="surface pad-lg muted">请先在顶部选择或创建一个项目。</div>';
   const story = b.story;
-  const acts = story.acts || [];
   const storylines = story.storylines || [];
-  const activeSlIdx = Number(story.active_storyline_idx || 0);
+  const activeIdx = Number(story.active_storyline_idx || 0);
   const sections = story.sections || [];
   const ledger = story.ledger || [];
-  const editingNotes = story.editing_notes || [];
+  const beats = b.script?.beats || [];
+  const batchName = b.project.material_batch || '';
+  const hasPlan = Boolean(story.synopsis || ledger.length || beats.length);
 
-  const tpl = (state.workspace?.templates || []).find(t => t.id === b.project.template_id) || {};
-  const totalShots = (b.script?.beats || []).filter(x => !x.disabled).length;
-  const asrCnt = Number(story.asr_clip_count || 0);
-  const totCnt = Number(story.total_clip_count || 0);
-  const lowAsr = totCnt > 0 && asrCnt === 0 && storylines.length === 0;
-
-  const filteredLedger = ledger.filter(r => {
-    if (state.ledgerFilter === 'all') return true;
-    return r.status === state.ledgerFilter;
-  });
-
-  const keepCount = ledger.filter(r => r.keep).length;
-  const dropCount = ledger.filter(r => !r.keep).length;
+  if (!hasPlan) {
+    return `
+      <div class="container-md" style="padding-top:64px;text-align:center;">
+        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">还没有生成剪辑方案与故事梗概</div>
+        <div class="muted" style="margin-bottom:24px;">推荐发给本地 AI 导演看画面找高光写故事，或先本地快速生成一个初版框架。</div>
+        <div class="row" style="justify-content:center;gap:12px;">
+          <button class="btn btn-primary" onclick="copyHandoff('story')">${vcIcon('copy', 13)} 复制指令给 AI 导演挑高光</button>
+          <button class="btn btn-ghost" onclick="generateBasicPlan()">${vcIcon('sparkles', 13)} 本地快速生成初版</button>
+        </div>
+      </div>
+    `;
+  }
 
   return `
-    <div class="stack-lg">
-      ${lowAsr || state.outlineTask ? `
-        <div class="surface pad-md row-between" style="border-color:var(--warn);background:var(--warn-soft);">
-          <div style="flex:1;min-width:260px;">
-            <div style="font-weight:600;color:var(--warn);">
-              ${state.outlineTask ? esc(state.outlineTask.step || '正在识别语音并整理故事...') : `当前批次（${totCnt} 条素材）暂无语音转写`}
-            </div>
-            <div class="muted" style="font-size:12px;">
-              ${state.outlineTask
-                ? `进度 ${state.outlineTask.progress || 0}% · ${(state.outlineTask.logs || []).slice(-1)[0] || ''}`
-                : '可先按拍摄时间线直接生成剧本框架，或点击右侧补跑语音识别后自动整理故事。'}
-            </div>
+    <div class="container-md stack-lg">
+      <!-- Storyline Switcher (only when multiple storylines exist) -->
+      ${storylines.length > 1 ? `
+        <div class="row-between">
+          <div class="row">
+            ${storylines.map((sl, si) => `
+              <button class="btn btn-sm ${si === activeIdx ? 'btn-primary' : 'btn-ghost'}" onclick="pickStoryline(${si})">${esc(sl.label)}</button>
+            `).join('')}
           </div>
-          <div class="row-gap">
-            <button class="btn btn-secondary btn-sm" onclick="regenerateStoryOutline()">生成故事线</button>
-            <button class="btn btn-primary btn-sm" onclick="startAsrAndOutline()" ${state.outlineTask && state.outlineTask.status === 'running' ? 'disabled' : ''}>补跑识别并生成</button>
-          </div>
+          <button class="btn btn-subtle btn-sm" onclick="splitStoryline()">拆成独立任务</button>
         </div>
       ` : ''}
 
-      ${storylines.length > 0 ? `
-        <section class="surface pad-md stack-sm">
-          <div class="row-between">
-            <div>
-              <span style="font-weight:600;">故事线剧本选择（共 ${storylines.length} 个剧本）</span>
-              <span class="muted" style="font-size:11px;margin-left:8px;">不同主题已自动拆为独立剧本，可直接切换或拆成单独项目</span>
-            </div>
-            <div class="row-gap">
-              <button class="btn btn-secondary btn-sm" onclick="splitActiveStoryline()">
-                ${vcIcon('scissors', 12)} 拆成独立项目
-              </button>
-              <button class="btn btn-secondary btn-sm" onclick="regenerateStoryOutline()">
-                ${vcIcon('rotateCw', 12)} 重新整理
-              </button>
-            </div>
-          </div>
-          <div class="row-gap" style="align-items:stretch;">
-            ${storylines.map((sl, si) => {
-              const isAct = si === activeSlIdx;
-              return `
-                <button class="storyline-tab ${isAct ? 'active' : ''}" onclick="switchStoryline(${si})">
-                  <div class="row-between">
-                    <span style="font-weight:600;font-size:12px;color:${isAct ? 'var(--brand)' : 'var(--ink-main)'};">${esc(sl.label)}</span>
-                    <span class="tag ${isAct ? 'tag-brand' : 'tag-neutral'} mono">${(sl.ledger || []).length} 条</span>
-                  </div>
-                  <div class="muted truncate" style="font-size:11px;margin-top:3px;">${esc(sl.meta_line || sl.title)}</div>
-                </button>
-              `;
-            }).join('')}
-          </div>
-        </section>
-      ` : ''}
-
-      <!-- Section 1: Narrative Storyline -->
-      <section class="surface pad-lg stack-md">
-        <div class="row-between" style="padding-bottom:10px;border-bottom:1px solid var(--border-soft);">
-          <div>
-            <div style="font-size:14px;font-weight:600;">一、故事梗概（按时间线）</div>
-            <div class="muted" style="font-size:12px;">${esc(story.meta_line || `当前共 ${totalShots} 镜`)}</div>
-          </div>
-          <div class="row-gap">
-            ${storylines.length === 0 ? `<button class="btn btn-secondary btn-sm" onclick="regenerateStoryOutline()">${vcIcon('rotateCw', 13)} 重新生成梗概</button>` : ''}
-            <button class="btn btn-secondary btn-sm" onclick="state.showRawSynopsis=!state.showRawSynopsis;renderStage()">
-              ${state.showRawSynopsis ? '收起文本编辑' : '编辑全文'}
-            </button>
-            <a class="btn btn-secondary btn-sm" href="/api/projects/${encodeURIComponent(state.projectId)}/story/export" target="_blank">
-              ${vcIcon('download', 13)} 导出 .md
-            </a>
+      <!-- Clean Story Overview Card (auto-saves on blur) -->
+      <section class="card stack-md">
+        <div class="row-between">
+          <span class="muted" style="font-size:11.5px;">故事梗概 · 预计成片 <span class="mono">${fmtTime(b.project.est_duration)}</span></span>
+          <div class="row">
+            <button class="btn btn-subtle btn-sm" onclick="copyHandoff('story')">${vcIcon('copy', 12)} 发给 AI 优化</button>
+            <button class="btn btn-primary btn-sm" onclick="switchTab('effects')">下一步：选效果 ${vcIcon('arrowRight', 12)}</button>
           </div>
         </div>
 
-        <div class="grid-2">
-          <div>
-            <label class="field-label">成片标题</label>
-            <input class="input" value="${esc(story.title)}" oninput="state.bundle.story.title=this.value" />
-          </div>
-          <div>
-            <label class="field-label">一句话开场钩子</label>
-            <input class="input" value="${esc(story.hook)}" placeholder="用于片头吸睛与封面主标题" oninput="state.bundle.story.hook=this.value" />
-          </div>
+        <div>
+          <input class="story-title-input" value="${esc(story.title)}" placeholder="成片标题" onblur="onStoryFieldBlur('title', this.value)" />
+          <input class="story-hook-input" value="${esc(story.hook)}" placeholder="一句话开场钩子（点击直接输入，失焦自动保存）" onblur="onStoryFieldBlur('hook', this.value)" />
         </div>
 
         ${sections.length > 0 ? `
-          <div class="stack-sm">
+          <div class="stack-sm" style="padding-top:6px;">
             ${sections.map(sec => `
-              <div class="subtle pad-md stack-sm">
-                <div class="row-between">
-                  <span style="font-weight:600;font-size:13px;">${esc(sec.name)}</span>
-                  ${sec.range ? `<span class="tag tag-neutral mono">${esc(sec.range)}</span>` : ''}
+              <div style="padding:10px 14px;background:var(--subtle);border-radius:var(--r-md);">
+                <div class="row-between" style="margin-bottom:4px;">
+                  <span style="font-weight:600;font-size:12.5px;">${esc(sec.name)}</span>
+                  ${sec.range ? `<span class="mono dim" style="font-size:11px;">${esc(sec.range)}</span>` : ''}
                 </div>
-                <div class="stack-sm" style="gap:4px;">
-                  ${(sec.bullets || []).map(bl => `<div style="font-size:12px;line-height:1.65;">· ${esc(bl)}</div>`).join('')}
-                </div>
+                ${(sec.bullets || []).map(bl => `<div class="muted" style="font-size:12px;line-height:1.6;">· ${esc(bl)}</div>`).join('')}
               </div>
             `).join('')}
           </div>
-        ` : ''}
-
-        ${(state.showRawSynopsis || sections.length === 0) ? `
-          <div>
-            <label class="field-label">故事梗概全文</label>
-            <textarea class="textarea" rows="5" oninput="state.bundle.story.synopsis=this.value">${esc(story.synopsis)}</textarea>
-          </div>
-        ` : ''}
+        ` : `<div class="muted" style="font-size:13px;line-height:1.7;">${esc(story.synopsis)}</div>`}
       </section>
 
-      <!-- Section 2: Footage Ledger -->
-      ${ledger.length > 0 ? `
-        <section class="surface pad-md stack-md">
-          <div class="row-between">
-            <div class="row-gap">
-              <span style="font-size:14px;font-weight:600;">二、全量素材选片表（${ledger.length} 条）</span>
-              <span class="tag tag-ok mono">保留 ${keepCount}</span>
-              <span class="tag tag-danger mono">剔除 ${dropCount}</span>
-            </div>
-            <div class="row-gap">
-              ${[
-                ['all', `全部 (${ledger.length})`],
-                ['keep', `建议保留 (${ledger.filter(r => r.status === 'keep').length})`],
-                ['optional', `备选 (${ledger.filter(r => r.status === 'optional').length})`],
-                ['drop', `废片剔除 (${ledger.filter(r => r.status === 'drop').length})`],
-              ].map(([fk, fl]) => `
-                <button class="btn btn-sm ${state.ledgerFilter === fk ? 'btn-primary' : 'btn-secondary'}" onclick="state.ledgerFilter='${fk}';renderStage()">${fl}</button>
-              `).join('')}
-            </div>
-          </div>
-
-          <div class="ledger-table-wrap">
-            <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th style="width:42px;">保留</th>
-                  <th style="width:44px;">编号</th>
-                  <th style="width:118px;">素材 / 时长</th>
-                  <th style="width:105px;">类型</th>
-                  <th>画面内容</th>
-                  <th style="width:25%;">核心台词</th>
-                  <th style="width:22%;">剪辑建议</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${filteredLedger.map(row => {
-                  const realIdx = ledger.indexOf(row);
-                  const typeTag = row.status === 'drop' ? 'tag-danger' : (row.status === 'optional' ? 'tag-warn' : 'tag-info');
-                  return `
-                    <tr class="${row.keep ? '' : 'row-drop'}">
-                      <td><input type="checkbox" ${row.keep ? 'checked' : ''} onchange="state.bundle.story.ledger[${realIdx}].keep=this.checked;renderStage()" /></td>
-                      <td class="mono muted">${esc(row.no)}</td>
-                      <td>
-                        <div class="mono" style="font-weight:600;">${esc(row.filename)}</div>
-                        <div class="mono muted" style="font-size:11px;">${esc(row.duration_str || (row.duration + 's'))}</div>
-                      </td>
-                      <td><span class="tag ${typeTag}">${esc(row.clip_type)}</span></td>
-                      <td>${esc(row.visual)}</td>
-                      <td class="muted">${esc(row.dialogue)}</td>
-                      <td>${esc(row.advice)}</td>
-                    </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ` : ''}
-
-      <!-- Section 3: Editing Notes + Style & Quick Sample -->
-      <div class="grid-12">
-        <div class="col-8 surface pad-md stack-sm">
-          <div style="font-weight:600;font-size:13px;">三、剪辑与隐私提醒</div>
-          ${editingNotes.length > 0 ? editingNotes.map((n, ni) => `
-            <div class="subtle pad-sm" style="font-size:12px;line-height:1.6;">
-              <span class="mono" style="font-weight:600;color:var(--brand);margin-right:6px;">${ni + 1}.</span>${esc(n)}
-            </div>
-          `).join('') : '<div class="muted" style="font-size:12px;">按上方选片表勾选需要保留的片段即可进入下一步包装出片。</div>'}
+      <!-- Clean Shot Stream -->
+      <section class="stack-sm">
+        <div class="row-between">
+          <span style="font-weight:600;">分镜方案（点缩略图直接播原片）</span>
+          <span class="muted mono" style="font-size:11.5px;">${ledger.length ? `保留 ${ledger.filter(r => r.keep).length} / ${ledger.length} 条` : `共 ${beats.filter(x => !x.disabled).length} 镜`}</span>
         </div>
 
-        <div class="col-4 surface pad-md stack-md" style="height:fit-content;">
-          <div class="stack-sm">
-            <div style="font-weight:600;">剪辑节奏风格</div>
-            <select class="select" onchange="state.bundle.project.template_id=this.value;renderStage()">
-              ${(state.workspace?.templates || []).map(t => `<option value="${esc(t.id)}" ${t.id === b.project.template_id ? 'selected' : ''}>${esc(t.name)}（平均 ${t.body_p50}s/镜）</option>`).join('')}
-            </select>
-            <div class="row-between muted mono" style="font-size:11px;padding-top:4px;">
-              <span>模板参考：${tpl.body_p50 || 2.0}s/镜</span>
-              <span>预估成片：${fmtTime(b.project.est_duration)}</span>
-            </div>
-          </div>
-
-          ${acts.length > 0 ? `
-            <div class="divider"></div>
-            <div class="stack-sm">
-              <div style="font-weight:600;">试剪一段看效果（可选）</div>
-              <div class="row-gap">
-                <select class="select" style="flex:1;" onchange="state.sampleChapter=this.value">
-                  ${acts.map(a => `<option value="${esc(a.name)}" ${a.name === state.sampleChapter ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
-                </select>
-                <button class="btn btn-secondary btn-sm" onclick="startSampleChapter(state.sampleChapter)">${vcIcon('play', 12)} 试剪</button>
+        ${ledger.length > 0 ? ledger.map((row, idx) => {
+          const relV = `library/materials/${batchName}/${row.filename}`;
+          return `
+            <div class="shot-row ${row.keep ? '' : 'dropped'}">
+              <input type="checkbox" ${row.keep ? 'checked' : ''} onchange="toggleLedgerKeep(${idx}, this.checked)" title="保留或跳过此片段" />
+              <div class="shot-thumb" onclick="openVideoModal('${esc(row.filename)}','${esc(relV)}')">
+                <img loading="lazy" src="/api/thumb?batch=${encodeURIComponent(batchName)}&file=${encodeURIComponent(row.filename)}&slot=1" alt="${esc(row.filename)}" />
+                <span class="shot-thumb-play">${vcIcon('play', 13)}</span>
               </div>
-              ${state.sampleTask ? `
-                <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${state.sampleTask.progress || 0}%"></div></div>
-                <div class="row-between">
-                  <span class="muted" style="font-size:11px;">${esc(state.sampleTask.step || '')}</span>
-                  ${state.sampleTask.result?.sample_mp4_rel ? `<button class="btn btn-primary btn-sm" onclick="openVideoModal('试剪样片','${esc(state.sampleTask.result.sample_mp4_rel)}')">播放</button>` : ''}
+              <div style="flex:1;min-width:0;">
+                <div class="row" style="gap:8px;">
+                  <span class="mono" style="font-weight:600;font-size:12px;">${esc(row.filename)}</span>
+                  <span class="mono dim" style="font-size:11px;">${esc(row.duration_str || (row.duration + 's'))}</span>
+                  <span class="dim" style="font-size:11px;">${esc(row.clip_type)}</span>
                 </div>
-              ` : ''}
+                <div class="truncate" style="font-size:12.5px;margin-top:2px;">${esc(row.visual || row.dialogue || row.advice)}</div>
+                ${row.advice ? `<div class="muted truncate" style="font-size:11.5px;">${esc(row.advice)}</div>` : ''}
+              </div>
             </div>
-          ` : ''}
-        </div>
-      </div>
+          `;
+        }).join('') : beats.map((bt, bi) => {
+          const relV = getBeatSrcRel(bt);
+          const fname = (bt.src || '').split('/').pop();
+          return `
+            <div class="shot-row ${bt.disabled ? 'dropped' : ''}">
+              <span class="mono dim" style="width:28px;font-size:11px;">#${bi + 1}</span>
+              <div class="shot-thumb" onclick="openVideoModal('#${bi + 1} ${esc(fname)}','${esc(relV)}')">
+                <img loading="lazy" src="/api/frame?video=${encodeURIComponent(relV)}&sec=${Number(bt.in || 0).toFixed(2)}&rotate_180=${bt.rotate_180 ? 1 : 0}&grid=0" alt="${esc(fname)}" />
+                <span class="shot-thumb-play">${vcIcon('play', 13)}</span>
+              </div>
+              <div style="flex:1;min-width:0;">
+                <div class="row" style="gap:8px;">
+                  <span class="mono" style="font-weight:600;font-size:12px;">${esc(fname)}</span>
+                  <span class="mono dim" style="font-size:11px;">${Number(bt.in || 0).toFixed(1)}s–${Number(bt.out || 0).toFixed(1)}s · ${Number(bt.speed || 1)}x</span>
+                  ${bt.chapter ? `<span class="dim" style="font-size:11px;">${esc(bt.chapter)}</span>` : ''}
+                </div>
+                <div class="truncate" style="font-size:12.5px;margin-top:2px;">${esc(bt.note || '正片镜头')}</div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </section>
     </div>
   `;
 }
 
-async function switchStoryline(idx) {
+async function generateBasicPlan() {
+  try {
+    state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/story/generate`, {});
+    renderAll();
+    VCApi.toast('已生成基础故事与分镜方案', 'ok');
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+async function pickStoryline(idx) {
   try {
     state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/storylines/select`, { index: idx });
-    state.ledgerFilter = 'all';
-    state.sampleChapter = state.bundle.story?.acts?.[0]?.name || '';
     renderAll();
     VCApi.toast(`已切换至：${state.bundle.story.title}`, 'ok');
   } catch (err) {
@@ -800,58 +607,36 @@ async function switchStoryline(idx) {
   }
 }
 
-async function splitActiveStoryline() {
+async function splitStoryline() {
   const sl = (state.bundle?.story?.storylines || [])[state.bundle?.story?.active_storyline_idx || 0];
-  const defaultName = `${state.projectId}_${sl?.id || 'line'}`;
-  const newName = prompt('为拆分出的独立项目输入名称：', defaultName);
-  if (!newName || !newName.trim()) return;
+  const name = prompt('输入新任务名称：', `${state.projectId}_${sl?.id || 'line'}`);
+  if (!name || !name.trim()) return;
   try {
-    const newBundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/storylines/split`, {
+    const nb = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/storylines/split`, {
       index: state.bundle.story.active_storyline_idx || 0,
-      new_project_name: newName.trim(),
+      new_project_name: name.trim(),
     });
-    await refreshWorkspace();
-    state.projectId = newBundle.project.id;
-    state.bundle = newBundle;
-    renderAll();
-    VCApi.toast(`已拆建独立项目：${newBundle.project.id}`, 'ok');
+    await syncWorkspace(false);
+    await selectTask(nb.project.id, { tab: 'plan' });
+    VCApi.toast(`已拆出独立任务：${nb.story.title}`, 'ok');
   } catch (err) {
     VCApi.toast(err.message, 'error');
   }
 }
 
-async function regenerateStoryOutline() {
-  try {
-    state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/story/generate`, {});
-    state.sampleChapter = state.bundle.story?.acts?.[0]?.name || '';
-    renderAll();
-    VCApi.toast('已重新生成故事梗概与选片表', 'ok');
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
+async function onStoryFieldBlur(field, val) {
+  if (state.bundle.story[field] === val) return;
+  state.bundle.story[field] = val;
+  await autoSaveStory();
 }
 
-async function startAsrAndOutline() {
-  try {
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/story/asr-generate`, {});
-    state.outlineTask = res.task;
-    renderStage();
-    VCApi.pollTask(
-      res.task.id,
-      (t) => { state.outlineTask = t; renderStage(); },
-      async () => {
-        state.outlineTask = null;
-        VCApi.toast('语音识别并生成剧本完成', 'ok');
-        await loadProject(state.projectId);
-      },
-      (t) => { state.outlineTask = t; renderStage(); VCApi.toast(t.error || '生成失败', 'error'); }
-    );
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
+async function toggleLedgerKeep(idx, keep) {
+  state.bundle.story.ledger[idx].keep = keep;
+  renderView();
+  await autoSaveStory();
 }
 
-async function saveStoryOutline(goNext = false) {
+async function autoSaveStory() {
   const b = state.bundle;
   try {
     state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/story`, {
@@ -865,200 +650,393 @@ async function saveStoryOutline(goNext = false) {
       dropped_clips: b.story.dropped_clips,
       template_id: b.project.template_id,
     });
-    VCApi.toast('已保存故事与选片设置', 'ok');
-    if (goNext) goStage(3); else renderAll();
+    renderTaskRail();
+    renderTopBar();
   } catch (err) {
-    VCApi.toast(err.message, 'error');
+    VCApi.toast(`保存失败：${err.message}`, 'error');
   }
 }
 
-async function startSampleChapter(chapterName) {
-  if (!chapterName) return;
-  try {
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/render-sample`, { chapter: chapterName });
-    state.sampleTask = res.task;
-    renderStage();
-    VCApi.pollTask(
-      res.task.id,
-      (t) => { state.sampleTask = t; renderStage(); },
-      (t) => {
-        state.sampleTask = t;
-        renderStage();
-        VCApi.toast('试剪完成', 'ok');
-        if (t.result?.sample_mp4_rel) openVideoModal(`试剪样片：${chapterName}`, t.result.sample_mp4_rel);
-      },
-      (t) => { state.sampleTask = t; renderStage(); VCApi.toast(t.error || '试剪失败', 'error'); }
-    );
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
+// ---------------- VIEW 3: 5-CATEGORY EFFECTS & LIVE BEFORE/AFTER COMPARISON ----------------
+
+const EFFECT_CATEGORIES = [
+  { id: 'subtitle', label: '1. 字幕特效' },
+  { id: 'color', label: '2. 画面调色' },
+  { id: 'beauty', label: '3. 人物美颜' },
+  { id: 'spotlight', label: '4. 高光特写' },
+  { id: 'motion', label: '5. 包装与音乐' },
+];
+
+function pickPreviewBeat(enabledBeats) {
+  if (!enabledBeats.length) return { idx: -1, beat: null };
+  if (state.previewBeatIdx >= 0 && state.previewBeatIdx < enabledBeats.length) {
+    return { idx: state.previewBeatIdx, beat: enabledBeats[state.previewBeatIdx] };
   }
+  // Prefer a portrait talking shot (non-hook, keep_audio) so color/beauty/spotlight comparisons look meaningful
+  const talkIdx = enabledBeats.findIndex(bt => bt.role !== 'hook' && bt.keep_audio !== false);
+  const idx = talkIdx >= 0 ? talkIdx : 0;
+  state.previewBeatIdx = idx;
+  return { idx, beat: enabledBeats[idx] };
 }
 
-// ---------------- STEP 03: GENERATE BASE VIDEO & PACKAGING ----------------
+function buildEffectFrameUrl(beat, opts = {}) {
+  if (!beat) return '';
+  const rel = getBeatSrcRel(beat);
+  const mid = ((Number(beat.in || 0) + Number(beat.out || 2)) / 2).toFixed(2);
+  const q = new URLSearchParams({
+    video: rel,
+    sec: mid,
+    rotate_180: beat.rotate_180 ? '1' : '0',
+    color: opts.color || 'raw',
+    beauty: opts.beauty || 'none',
+    spotlight: opts.spotlight || 'none',
+  });
+  return `/api/effect-frame?${q.toString()}`;
+}
 
-function renderStage3() {
+function buildFallbackFrameUrl(beat) {
+  if (!beat) return '';
+  const rel = getBeatSrcRel(beat);
+  const mid = ((Number(beat.in || 0) + Number(beat.out || 2)) / 2).toFixed(2);
+  const q = new URLSearchParams({
+    video: rel,
+    sec: mid,
+    rotate_180: beat.rotate_180 ? '1' : '0',
+  });
+  return `/api/frame?${q.toString()}`;
+}
+
+function renderEffectsView() {
   const b = state.bundle;
-  if (!b) return '<div class="surface pad-lg muted">请先选择项目。</div>';
   const vis = b.visual;
   const ov = vis.overlays || {};
   const audio = b.audio;
-  const bgms = state.workspace?.bgms || [];
-  const profiles = state.workspace?.color_profiles || [];
-  const enabledBeats = (b.script?.beats || []).filter(bt => !bt.disabled);
-  const firstBeat = enabledBeats[0] || (b.script?.beats || [])[0];
-  const bgUrl = firstBeat ? `/api/frame?video=${encodeURIComponent(getBeatSrcRel(firstBeat))}&sec=${firstBeat.in || 0}&rotate_180=${firstBeat.rotate_180 ? 1 : 0}&grid=0` : '';
-  const hasBase = Boolean(b.project.base_mp4_rel);
-  const baseFresh = Boolean(hasBase && b.project.base_matches_storyline);
-  const showPlayer = hasBase && !state.showPackagingMockup;
+  const ws = state.workspace || {};
+  const subStyles = ws.subtitle_styles || [];
+  const colors = ws.color_profiles || [];
+  const beauties = ws.beauty_presets || [];
+  const spotlights = ws.spotlight_presets || [];
+  const motions = ws.motion_presets || [];
+  const bgms = ws.bgms || [];
+  const cmpAssets = ws.compare_assets || {};
 
-  const ovDefs = [
-    ['intro', '开场透明标题卡（3.6s）'],
-    ['checkin', '章节时间地点打卡标'],
-    ['speed', '加速空镜倍速胶囊'],
-    ['itemTag', '右侧物品 / 菜品标签'],
-    ['sticker', '金句上方手写吐槽贴纸'],
-    ['progress', '顶部全片进度微线'],
-    ['outro', '片尾透明引导浮层（5.0s）'],
+  const activeSub = subStyles.find(x => x.id === (vis.subtitle_style || 's4_variety')) || subStyles[0] || { id: 's4_variety', name: 'S4 综艺圆体' };
+  const activeColor = colors.find(x => x.id === vis.color_profile) || colors[0] || { id: 'c4_vivid', name: 'C4 鲜活通透' };
+  const activeBeauty = beauties.find(x => x.id === (vis.beauty_mode || 'none')) || beauties[0] || { id: 'none', name: '关闭美颜' };
+  const activeSpot = spotlights.find(x => x.id === (vis.spotlight_mode || 'zoom_145')) || spotlights[0] || { id: 'zoom_145', name: '1.45x 推近' };
+  const activeMotion = motions.find(x => x.id === (vis.motion_preset || 'v1_minimal')) || motions[0] || { id: 'v1_minimal', accent: '#B85A17', name: 'V1 克制实用' };
+
+  const enabledBeats = (b.script?.beats || []).filter(bt => !bt.disabled);
+  const { idx: pvIdx, beat: pvBeat } = pickPreviewBeat(enabledBeats);
+  const cat = state.effectCategory || 'color';
+
+  // Compute exact Before & After real FFmpeg frame URLs + labels based on active category
+  let beforeLabel = '原片';
+  let afterLabel = '效果';
+  let beforeUrl = buildEffectFrameUrl(pvBeat, { color: 'raw', beauty: 'none', spotlight: 'none' });
+  let afterUrl = beforeUrl;
+  let showSubAfter = false;
+  let showMotionAfter = false;
+
+  if (cat === 'color') {
+    beforeLabel = '原片未调色';
+    afterLabel = activeColor.name.replace('（默认）', '');
+    beforeUrl = buildEffectFrameUrl(pvBeat, { color: 'raw' });
+    afterUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id });
+  } else if (cat === 'beauty') {
+    beforeLabel = '原画人像';
+    afterLabel = activeBeauty.id === 'none' ? '关闭美颜' : activeBeauty.name.replace('（推荐）', '');
+    beforeUrl = buildEffectFrameUrl(pvBeat, { color: 'raw', beauty: 'none' });
+    afterUrl = buildEffectFrameUrl(pvBeat, { color: 'raw', beauty: activeBeauty.id });
+  } else if (cat === 'spotlight') {
+    beforeLabel = '常规景别';
+    afterLabel = activeSpot.id === 'none' ? '常规景别' : activeSpot.name;
+    beforeUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id, spotlight: 'none' });
+    afterUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id, spotlight: activeSpot.id });
+  } else if (cat === 'subtitle') {
+    beforeLabel = '无字幕原画';
+    afterLabel = activeSub.name.replace('（默认）', '');
+    beforeUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id });
+    afterUrl = beforeUrl;
+    showSubAfter = true;
+  } else {
+    beforeLabel = '纯净底片';
+    afterLabel = activeMotion.name.replace('（推荐默认）', '');
+    beforeUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id });
+    afterUrl = beforeUrl;
+    showMotionAfter = true;
+  }
+
+  const subClsMap = { s4_variety: 'sub-s4', k6_bold_pop: 'sub-k6', s3_frosted_gold: 'sub-s3', default: 'sub-default' };
+  const richCap = (b.captions || []).find(c => (c.text || '').trim().length >= 6);
+  const sampleSubLine = richCap?.text || '居然这么顺滑，一眼看懂';
+  const catAsset = cmpAssets[cat] || {};
+  const hasRealLabCompare = Boolean(catAsset.video_rel || catAsset.board_rel || (cat === 'motion' && (ws.lab_demos || []).length));
+
+  const ovChips = [
+    ['intro', '透明片头'],
+    ['checkin', '地点打卡'],
+    ['itemTag', '物品标签'],
+    ['sticker', '吐槽贴纸'],
+    ['progress', '顶部进度线'],
+    ['outro', '透明片尾'],
   ];
 
-  return `
-    <div class="stack-lg">
-      <!-- Top Action Banner: Generate Video from Script -->
-      <section class="surface pad-md stack-sm" style="border-color:${baseFresh ? 'var(--ok)' : 'var(--brand)'};">
-        <div class="row-between">
-          <div style="flex:1;min-width:260px;">
-            <div class="row-gap">
-              <span style="font-size:14px;font-weight:600;">根据当前剧本生成视频</span>
-              <span class="tag ${baseFresh ? 'tag-ok' : (hasBase ? 'tag-warn' : 'tag-brand')}">
-                ${baseFresh ? '已生成最新视频底片' : (hasBase ? '剧本已切换/调整，建议重新生成' : '待生成视频')}
-              </span>
-            </div>
-            <div class="muted" style="font-size:12px;margin-top:3px;">
-              当前剧本：<strong style="color:var(--ink-main);">${esc(b.story.title)}</strong> · 已启用 <span class="mono">${b.project.active_beat_count ?? enabledBeats.length}</span> 个镜头 · 预计成片 <span class="mono">${fmtTime(b.project.est_duration)}</span>
-            </div>
-          </div>
-          <div class="row-gap">
-            <button class="btn btn-secondary" onclick="startRenderBase(true)" ${state.renderBaseTask && state.renderBaseTask.status === 'running' ? 'disabled' : ''}>
-              ${vcIcon('play', 13)} 快速生成预览视频 (540p)
+  const isProducing = state.activeTask && state.activeTask.status === 'running';
+  const hasFinal = Boolean(b.project.final_mp4_rel);
+  const split = state.compareSplit;
+  const fallbackFrameUrl = buildFallbackFrameUrl(pvBeat);
+  const backendStale = !Array.isArray(ws.beauty_presets) || !ws.beauty_presets.length;
+
+  // Render ONLY the currently selected category options on the left (clean & zero scroll fatigue)
+  let categoryBodyHtml = '';
+  if (cat === 'subtitle') {
+    categoryBodyHtml = `
+      <div class="choice-grid">
+        ${subStyles.map(s => {
+          const sel = (vis.subtitle_style || 's4_variety') === s.id;
+          return `
+            <button class="choice-card ${sel ? 'selected' : ''}" onclick="setEffectField('subtitle_style','${esc(s.id)}')">
+              <div class="row-between">
+                <span style="font-weight:600;font-size:12.5px;">${esc(s.name.replace('（默认）', ''))}</span>
+                <span class="dim" style="font-size:10.5px;">${esc(s.tag || '')}</span>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:5px;line-height:1.45;">${esc(s.desc)}</div>
             </button>
-            <button class="btn btn-primary" onclick="startRenderBase(false)" ${state.renderBaseTask && state.renderBaseTask.status === 'running' ? 'disabled' : ''}>
-              高清生成底片 (1080p)
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else if (cat === 'color') {
+    categoryBodyHtml = `
+      <div class="choice-grid">
+        ${colors.map(c => {
+          const sel = vis.color_profile === c.id;
+          return `
+            <button class="choice-card ${sel ? 'selected' : ''}" onclick="setEffectField('color_profile','${esc(c.id)}')">
+              <div class="row" style="gap:7px;">
+                <span class="swatch-dot" style="background:${esc(c.swatch || '#B85A17')};"></span>
+                <span style="font-weight:600;font-size:12.5px;">${esc(c.name.replace('（默认）', ''))}</span>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:5px;line-height:1.45;">${esc(c.desc)}</div>
             </button>
-            ${hasBase ? `<button class="btn btn-secondary" onclick="goStage(4)">去字幕合片 ${vcIcon('arrowRight', 13)}</button>` : ''}
-          </div>
-        </div>
-
-        ${state.renderBaseTask ? `
-          <div class="subtle pad-sm stack-sm">
-            <div class="row-between"><span style="font-weight:600;">${esc(state.renderBaseTask.step || '')}</span><span class="mono">${state.renderBaseTask.progress || 0}%</span></div>
-            <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${state.renderBaseTask.progress || 0}%"></div></div>
-            <div class="mono muted" style="font-size:11px;">${(state.renderBaseTask.logs || []).slice(-2).map(esc).join('<br>')}</div>
-          </div>
-        ` : ''}
-      </section>
-
-      <div class="grid-12">
-        <div class="col-7 stack-md">
-          <!-- Simple BGM Selector -->
-          <div class="surface pad-md stack-sm">
-            <div class="row-between">
-              <span style="font-weight:600;">1. 背景纯伴奏（自动平滑混音，人声清晰不抢话）</span>
-              <span class="tag tag-ok">自动音量包络</span>
-            </div>
-            <select class="select" onchange="state.bundle.audio.bgm_path=this.value;renderStage()">
-              <option value="">-- 不添加背景音乐 --</option>
-              ${bgms.map(m => `<option value="${esc(m.rel_path)}" ${(audio.bgm_path === m.rel_path || (audio.bgm_path || '').endsWith('/' + m.name)) ? 'selected' : ''}>${esc(m.name)}（${m.duration}s）</option>`).join('')}
-            </select>
-            ${audio.bgm_path ? `<audio controls style="width:100%;height:32px;" src="/api/media?path=${encodeURIComponent(audio.bgm_path)}"></audio>` : ''}
-          </div>
-
-          <!-- Color Presets -->
-          <div class="surface pad-md stack-sm">
-            <div class="row-between">
-              <span style="font-weight:600;">2. 画面调色风格</span>
-              <span class="tag tag-ok">自动 HDR 防过曝还原</span>
-            </div>
-            <div class="grid-3">
-              ${profiles.map(p => {
-                const active = vis.color_profile === p.id;
-                return `
-                  <div onclick="state.bundle.visual.color_profile='${esc(p.id)}';renderStage()" class="subtle pad-sm stack-sm ${active ? 'card-active' : ''}" style="cursor:pointer;">
-                    <div class="row-between">
-                      <span style="font-weight:600;">${esc(p.name)}</span>
-                      ${active ? `<span style="color:var(--brand);">${vcIcon('check', 13)}</span>` : ''}
-                    </div>
-                    <div class="dim" style="font-size:11px;">${esc(p.desc)}</div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else if (cat === 'beauty') {
+    categoryBodyHtml = `
+      <div class="choice-grid">
+        ${beauties.map(bt => {
+          const sel = (vis.beauty_mode || 'none') === bt.id;
+          return `
+            <button class="choice-card ${sel ? 'selected' : ''}" onclick="setEffectField('beauty_mode','${esc(bt.id)}')">
+              <div class="row-between">
+                <span style="font-weight:600;font-size:12.5px;">${esc(bt.name.replace('（推荐）', ''))}</span>
+                <span class="dim" style="font-size:10.5px;">${esc(bt.tag || '')}</span>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:5px;line-height:1.45;">${esc(bt.desc)}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else if (cat === 'spotlight') {
+    categoryBodyHtml = `
+      <div class="choice-grid">
+        ${spotlights.map(sp => {
+          const sel = (vis.spotlight_mode || 'zoom_145') === sp.id;
+          return `
+            <button class="choice-card ${sel ? 'selected' : ''}" onclick="setEffectField('spotlight_mode','${esc(sp.id)}')">
+              <div class="row-between">
+                <span style="font-weight:600;font-size:12.5px;">${esc(sp.name)}</span>
+                <span class="dim" style="font-size:10.5px;">${esc(sp.tag || '')}</span>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:5px;line-height:1.45;">${esc(sp.desc)}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else {
+    categoryBodyHtml = `
+      <div class="stack-md">
+        <div class="choice-grid">
+          ${motions.map(m => {
+            const sel = (vis.motion_preset || 'v1_minimal') === m.id;
+            return `
+              <button class="choice-card ${sel ? 'selected' : ''}" onclick="setEffectField('motion_preset','${esc(m.id)}')">
+                <div class="row-between">
+                  <div class="row" style="gap:7px;">
+                    <span class="swatch-dot" style="background:${esc(m.accent)};"></span>
+                    <span style="font-weight:600;font-size:12.5px;">${esc(m.name.replace('（推荐默认）', ''))}</span>
                   </div>
-                `;
-              }).join('')}
-            </div>
-          </div>
-
-          <!-- Overlay Copy & Toggles -->
-          <div class="surface pad-md stack-sm">
-            <span style="font-weight:600;">3. 片头片尾与画面贴纸包装</span>
-            <div class="grid-2">
-              <div>
-                <label class="field-label">开场透明标题卡文字</label>
-                <input class="input" value="${esc(vis.intro_title)}" oninput="state.bundle.visual.intro_title=this.value" />
-              </div>
-              <div>
-                <label class="field-label">片尾引导文案</label>
-                <input class="input" value="${esc(vis.outro_text)}" oninput="state.bundle.visual.outro_text=this.value" />
-              </div>
-            </div>
-            <div class="grid-2">
-              ${ovDefs.map(([k, lbl]) => `
-                <label class="subtle pad-sm row-between" style="cursor:pointer;">
-                  <span>${lbl}</span>
-                  <input type="checkbox" ${ov[k] ? 'checked' : ''} onchange="state.bundle.visual.overlays['${k}']=this.checked;renderStage()" />
-                </label>
-              `).join('')}
-            </div>
-          </div>
-        </div>
-
-        <!-- Right: Generated Base Video Player or 9:16 Mockup -->
-        <div class="col-5 surface pad-lg stack-md" style="align-items:center;">
-          <div class="row-between" style="width:100%;">
-            <span style="font-weight:600;">${showPlayer ? '已生成视频底片预览' : '当前剧本包装示意图（9:16）'}</span>
-            ${hasBase ? `
-              <button class="btn btn-secondary btn-sm" onclick="state.showPackagingMockup=!state.showPackagingMockup;renderStage()">
-                ${showPlayer ? '查看包装示意' : '播放生成视频'}
+                  <span class="dim" style="font-size:10.5px;">${esc(m.tag)}</span>
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:4px;line-height:1.45;">${esc(m.desc)}</div>
               </button>
-            ` : `<span class="tag tag-neutral mono">${esc(vis.color_profile)}</span>`}
+            `;
+          }).join('')}
+        </div>
+        <div class="row">
+          ${ovChips.map(([k, lbl]) => `
+            <button class="toggle-chip ${ov[k] ? 'on' : ''}" onclick="toggleOverlayChip('${k}')">
+              ${ov[k] ? vcIcon('check', 11) : ''} ${lbl}
+            </button>
+          `).join('')}
+        </div>
+        <div class="stack-sm" style="padding-top:6px;border-top:1px solid var(--border);">
+          <div class="row-between">
+            <span style="font-weight:600;font-size:12.5px;">背景音乐（自动压低人声段）</span>
           </div>
-
-          ${showPlayer ? `
-            <div class="stack-sm" style="width:100%;">
-              <video class="preview-player" controls preload="metadata" src="/api/media?path=${encodeURIComponent(b.project.base_mp4_rel)}&t=${Date.now()}"></video>
-              <div class="mono muted" style="font-size:11px;">底片文件：${esc(b.project.base_mp4_rel)}</div>
-            </div>
-          ` : `
-            <div class="canvas-916" style="width:270px;height:480px;cursor:default;">
-              ${bgUrl ? `<img class="bg-frame" src="${bgUrl}" alt="底片预览" />` : ''}
-              <div style="position:absolute;inset:0;background:linear-gradient(180deg, rgba(0,0,0,0.20) 0%, rgba(0,0,0,0.05) 50%, rgba(0,0,0,0.32) 100%);"></div>
-              ${ov.progress ? '<div style="position:absolute;top:0;left:0;right:0;height:5px;background:rgba(255,255,255,0.25);"><div style="width:65%;height:100%;background:#FCD34D;"></div></div>' : ''}
-              ${ov.checkin ? '<div style="position:absolute;top:16px;left:12px;padding:4px 9px;border-radius:6px;background:rgba(0,0,0,0.52);color:#fff;font-size:10px;border:1px solid rgba(255,255,255,0.18);">打卡时间地点标</div>' : ''}
-              ${ov.speed ? '<div style="position:absolute;top:16px;right:12px;padding:2px 8px;border-radius:999px;background:#FBBF24;color:#1A140F;font-weight:700;font-size:10px;">2.0x</div>' : ''}
-              ${ov.sticker ? '<div style="position:absolute;left:50%;transform:translateX(-50%) rotate(-2deg);top:62px;padding:4px 10px;border-radius:8px;background:#FEF08A;border:2px solid #3B2314;color:#1F1915;font-weight:700;font-size:11px;white-space:nowrap;">高光吐槽贴纸位置</div>' : ''}
-              ${ov.intro ? `<div style="position:absolute;top:120px;left:14px;right:14px;text-align:center;color:#fff;font-weight:700;font-size:13px;text-shadow:0 2px 8px rgba(0,0,0,0.7);">${esc(vis.intro_title)}</div>` : ''}
-              ${ov.itemTag ? '<div style="position:absolute;right:12px;top:48%;padding:5px 9px;border-radius:6px;background:rgba(0,0,0,0.55);border-left:3px solid #FBBF24;color:#fff;font-size:10px;">物品 / 标签</div>' : ''}
-              <div style="position:absolute;left:12px;right:12px;bottom:106px;text-align:center;">
-                <span class="s4-sub-text" style="font-size:14px;font-weight:700;">口播字幕显示区</span>
-              </div>
-              <div style="position:absolute;left:0;right:0;bottom:0;height:90px;border-top:1px dashed rgba(255,255,255,0.28);background:rgba(0,0,0,0.25);display:flex;align-items:flex-end;padding:8px;font-size:10px;color:rgba(255,255,255,0.7);">
-                抖音底部点赞文案安全区
-              </div>
-            </div>
-          `}
+          <select class="select" onchange="setBgmPath(this.value)">
+            <option value="">不添加背景音乐</option>
+            ${bgms.map(m => `<option value="${esc(m.rel_path)}" ${(audio.bgm_path === m.rel_path || (audio.bgm_path || '').endsWith('/' + m.name)) ? 'selected' : ''}>${esc(m.name)}（${m.duration}s）</option>`).join('')}
+          </select>
+          ${audio.bgm_path ? `<audio controls style="width:100%;height:30px;" src="/api/media?path=${encodeURIComponent(audio.bgm_path)}"></audio>` : ''}
         </div>
       </div>
+    `;
+  }
+
+  return `
+    <div class="container-lg effects-grid">
+      <!-- Left: Crisp 5-Category Selector + Active Summary -->
+      <div class="stack-md">
+        <section class="card stack-md">
+          <div class="eff-tabs">
+            ${EFFECT_CATEGORIES.map(ec => `
+              <button class="eff-tab ${cat === ec.id ? 'active' : ''}" onclick="setEffectCategory('${ec.id}')">${ec.label}</button>
+            `).join('')}
+          </div>
+
+          <div class="row-between">
+            <span class="muted" style="font-size:12px;">点击任意模板，右侧立即呈现真实前后对比图（自动保存）</span>
+            ${hasRealLabCompare ? `<button class="btn btn-subtle btn-sm" onclick="openCategoryLabCompare('${cat}')">${vcIcon('play', 11)} 看实拍多方案对比</button>` : ''}
+          </div>
+
+          ${categoryBodyHtml}
+        </section>
+
+        <!-- Quiet Active Selection Summary -->
+        <div class="eff-summary-row">
+          <button class="eff-summary-pill" onclick="setEffectCategory('subtitle')">字幕：<strong>${esc(activeSub.name.replace('（默认）', ''))}</strong></button>
+          <button class="eff-summary-pill" onclick="setEffectCategory('color')">调色：<strong>${esc(activeColor.name.replace('（默认）', ''))}</strong></button>
+          <button class="eff-summary-pill" onclick="setEffectCategory('beauty')">美颜：<strong>${esc(activeBeauty.name.replace('（推荐）', ''))}</strong></button>
+          <button class="eff-summary-pill" onclick="setEffectCategory('spotlight')">特写：<strong>${esc(activeSpot.name)}</strong></button>
+          <button class="eff-summary-pill" onclick="setEffectCategory('motion')">包装：<strong>${esc(activeMotion.name.replace('（推荐默认）', ''))}</strong></button>
+        </div>
+      </div>
+
+      <!-- Right: Real Interactive Before/After Comparison + One-Click Produce -->
+      <aside class="card stack-md" style="position:sticky;top:0;">
+        <div class="row-between">
+          <span style="font-weight:600;font-size:12.5px;">前后效果对比</span>
+          ${enabledBeats.length > 1 ? `
+            <select class="select" style="width:155px;padding:4px 8px;font-size:11px;" onchange="changePreviewBeat(this.value)" title="切换对比参考镜头">
+              ${enabledBeats.slice(0, 30).map((bt, bi) => `<option value="${bi}" ${bi === pvIdx ? 'selected' : ''}>#${bi + 1} ${esc((bt.src || '').split('/').pop())}</option>`).join('')}
+            </select>
+          ` : ''}
+        </div>
+
+        <!-- Draggable Split Comparison Canvas -->
+        <div class="compare-stage">
+          <!-- AFTER layer (Right side / full background) -->
+          <div class="compare-layer">
+            ${afterUrl ? `<img src="${afterUrl}" alt="效果后" onerror="onCompareImgError(this,'${esc(fallbackFrameUrl)}')" />` : ''}
+            ${showSubAfter ? `
+              <div class="sub-preview-wrap">
+                <span class="${subClsMap[activeSub.id] || 'sub-s4'}">${esc(sampleSubLine)}</span>
+              </div>
+            ` : ''}
+            ${showMotionAfter ? `
+              ${ov.progress ? `<div style="position:absolute;top:0;left:0;right:0;height:4px;background:rgba(255,255,255,0.25);z-index:4;"><div style="width:62%;height:100%;background:${esc(activeMotion.accent)};"></div></div>` : ''}
+              ${ov.checkin ? `<div style="position:absolute;top:38px;left:12px;padding:3px 8px;border-radius:5px;background:rgba(0,0,0,0.52);color:#fff;font-size:10px;border-left:2px solid ${esc(activeMotion.accent)};z-index:4;">时间地点打卡</div>` : ''}
+              ${ov.sticker ? '<div style="position:absolute;left:50%;transform:translateX(-50%) rotate(-2deg);top:76px;padding:3px 8px;border-radius:6px;background:#FEF08A;border:1.5px solid #3B2314;color:#1F1915;font-weight:700;font-size:10px;white-space:nowrap;z-index:4;">高光吐槽贴纸</div>' : ''}
+              ${ov.intro ? `<div style="position:absolute;top:126px;left:14px;right:14px;text-align:center;color:#fff;font-weight:700;font-size:13px;text-shadow:0 2px 8px rgba(0,0,0,0.75);z-index:4;">${esc(vis.intro_title || b.story.title)}</div>` : ''}
+              ${ov.itemTag ? `<div style="position:absolute;right:10px;top:50%;padding:4px 8px;border-radius:5px;background:rgba(0,0,0,0.52);border-left:2px solid ${esc(activeMotion.accent)};color:#fff;font-size:10px;z-index:4;">物品标签</div>` : ''}
+            ` : ''}
+          </div>
+
+          <!-- BEFORE layer (Left clipped side) -->
+          <div id="compareBeforeLayer" class="compare-layer" style="clip-path:inset(0 ${100 - split}% 0 0);">
+            ${beforeUrl ? `<img src="${beforeUrl}" alt="原片对比" onerror="onCompareImgError(this,'${esc(fallbackFrameUrl)}')" />` : ''}
+          </div>
+
+          <!-- Labels & Drag Handle -->
+          <span class="compare-badge left">${esc(beforeLabel)}</span>
+          <span class="compare-badge right">${esc(afterLabel)}</span>
+          <div id="compareDivider" class="compare-divider" style="left:${split}%;">
+            <div class="compare-knob">&lt;&gt;</div>
+          </div>
+          <input class="compare-range" type="range" min="5" max="95" value="${split}" oninput="onCompareSlide(this.value)" aria-label="拖动对比前后效果" />
+        </div>
+
+        <div id="compareStaleNotice" style="${backendStale ? '' : 'display:none;'}padding:8px 10px;border-radius:8px;background:#FEF3C7;color:#92400E;font-size:11.5px;line-height:1.5;">
+          检测到本地后台服务还是旧进程（尚未加载新版效果对比接口）。请在终端按 Ctrl+C 停止旧服务，重新运行 <code>.venv/bin/python -m vlogcraft ui --port 8765</code> 后刷新页面。
+        </div>
+
+        <div class="dim" style="text-align:center;font-size:11px;">左右拖动中间滑块，实时对比原片与效果</div>
+
+        ${isProducing ? `
+          <div class="stack-sm">
+            <div class="row-between" style="font-size:12px;">
+              <span style="font-weight:600;">${esc(state.activeTask.step || '正在出片...')}</span>
+              <span class="mono muted">${state.activeTask.progress || 0}%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width:${state.activeTask.progress || 0}%"></div></div>
+          </div>
+        ` : `
+          <div class="stack-sm">
+            <button class="btn btn-primary" style="width:100%;padding:11px;" onclick="startProduce(false)" ${enabledBeats.length === 0 ? 'disabled' : ''}>
+              ${vcIcon('film', 14)} 一键生成高清成片 (1080p)
+            </button>
+            <button class="btn btn-ghost btn-sm" style="width:100%;" onclick="startProduce(true)" ${enabledBeats.length === 0 ? 'disabled' : ''}>
+              快速出 540p 预览版
+            </button>
+            ${hasFinal ? `
+              <button class="btn btn-subtle btn-sm" style="width:100%;" onclick="switchTab('review')">
+                已有成片，直接去审片 ${vcIcon('arrowRight', 12)}
+              </button>
+            ` : ''}
+          </div>
+        `}
+      </aside>
     </div>
   `;
 }
 
-async function savePackagingConfig() {
+function setEffectCategory(cat) {
+  state.effectCategory = cat;
+  renderView();
+}
+
+function changePreviewBeat(idxStr) {
+  state.previewBeatIdx = parseInt(idxStr, 10);
+  renderView();
+}
+
+function onCompareSlide(val) {
+  const pct = Math.max(5, Math.min(95, Number(val) || 50));
+  state.compareSplit = pct;
+  const beforeEl = document.getElementById('compareBeforeLayer');
+  const divEl = document.getElementById('compareDivider');
+  if (beforeEl) beforeEl.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+  if (divEl) divEl.style.left = `${pct}%`;
+}
+
+function onCompareImgError(imgEl, fallbackUrl) {
+  if (!imgEl) return;
+  imgEl.onerror = null;
+  if (fallbackUrl && !imgEl.dataset.fallbackUsed) {
+    imgEl.dataset.fallbackUsed = '1';
+    imgEl.src = fallbackUrl;
+  }
+  const notice = document.getElementById('compareStaleNotice');
+  if (notice) notice.style.display = 'block';
+}
+
+async function autoSavePackaging() {
   try {
     await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/audio`, {
       bgm_path: state.bundle.audio.bgm_path || '',
@@ -1066,697 +1044,763 @@ async function savePackagingConfig() {
       speech_gain_db: state.bundle.audio.speech_gain_db ?? -23.0,
     });
     state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/visual`, state.bundle.visual);
-    VCApi.toast('配乐与画面包装已保存', 'ok');
   } catch (err) {
-    VCApi.toast(err.message, 'error');
+    VCApi.toast(`保存失败：${err.message}`, 'error');
   }
 }
 
-async function startRenderBase(preview = false) {
-  try {
-    await savePackagingConfig();
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/render-base`, { preview });
-    state.renderBaseTask = res.task;
-    renderStage();
-    VCApi.pollTask(
-      res.task.id,
-      (t) => { state.renderBaseTask = t; renderStage(); },
-      async () => {
-        state.renderBaseTask = null;
-        VCApi.toast('底片渲染完成', 'ok');
-        await loadProject(state.projectId);
-      },
-      (t) => { state.renderBaseTask = t; renderStage(); VCApi.toast(t.error || '底片渲染失败', 'error'); }
-    );
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
+async function setEffectField(field, value) {
+  state.bundle.visual[field] = value;
+  renderView();
+  await autoSavePackaging();
 }
 
-// ---------------- STEP 04: CAPTIONS & FINAL MUX ----------------
-
-function renderStage4() {
-  const b = state.bundle;
-  if (!b) return '<div class="surface pad-lg muted">请先选择项目。</div>';
-  const caps = b.captions || [];
-  const corrs = b.corrections || [];
-  const overCount = caps.filter(c => (c.text || '').length > 12).length;
-
-  return `
-    <div class="stack-lg">
-      ${!b.project.base_mp4_rel ? `
-        <div class="surface pad-md row-between" style="border-color:var(--warn);background:var(--warn-soft);">
-          <div>
-            <div style="font-weight:600;color:var(--warn);">尚未根据当前剧本生成底片视频</div>
-            <div class="muted" style="font-size:12px;">请先返回「03 生成视频与包装」点击生成底片视频，再进行字幕合片。</div>
-          </div>
-          <button class="btn btn-primary btn-sm" onclick="goStage(3)">返回 03 生成视频</button>
-        </div>
-      ` : ''}
-      <div class="grid-12">
-      <div class="col-8 surface pad-md stack-md">
-        <div class="row-between">
-          <div class="row-gap">
-            <span style="font-weight:600;">口播字幕校对（共 ${caps.length} 条）</span>
-            <span class="tag ${overCount > 0 ? 'tag-danger' : 'tag-ok'}">
-              ${overCount > 0 ? `${overCount} 条超过 12 字` : '字数全部合格'}
-            </span>
-          </div>
-          <div class="row-gap">
-            <button class="btn btn-primary btn-sm" onclick="startFunAsrTranscribe()">FunASR 自动识别</button>
-            <button class="btn btn-secondary btn-sm" onclick="splitOverLengthCaptions()">一键智能断行</button>
-            <button class="btn btn-secondary btn-sm" onclick="addCaptionRow()">+ 加一行</button>
-          </div>
-        </div>
-
-        ${state.asrTask ? `
-          <div class="subtle pad-sm stack-sm">
-            <div class="row-between"><span>${esc(state.asrTask.step || '')}</span><span class="mono">${state.asrTask.progress || 0}%</span></div>
-            <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${state.asrTask.progress || 0}%"></div></div>
-          </div>
-        ` : ''}
-
-        <div class="stack-sm scroll-y">
-          ${caps.length === 0 ? '<div class="subtle pad-lg muted" style="text-align:center;">暂无字幕，点击上方「FunASR 自动识别」即可按口播时间轴精准生成。</div>' : ''}
-          ${caps.map((c, idx) => {
-            const len = (c.text || '').length;
-            const over = len > 12;
-            return `
-              <div class="subtle pad-sm stack-sm" style="${over ? 'border-color:var(--danger);' : ''}">
-                <div class="row-between mono muted" style="font-size:11px;">
-                  <div class="row-gap">
-                    <span>#${idx + 1}</span>
-                    <input class="input input-white mono" style="width:70px;padding:2px 6px;" type="number" step="0.05" value="${c.start}" onchange="state.bundle.captions[${idx}].start=parseFloat(this.value)||0" />
-                    <span>-></span>
-                    <input class="input input-white mono" style="width:70px;padding:2px 6px;" type="number" step="0.05" value="${c.end}" onchange="state.bundle.captions[${idx}].end=parseFloat(this.value)||0" />
-                  </div>
-                  <div class="row-gap">
-                    <span style="color:${over ? 'var(--danger)' : 'var(--ok)'};font-weight:600;">${len} / 12 字</span>
-                    <button class="btn btn-danger-ghost btn-sm" onclick="state.bundle.captions.splice(${idx},1);renderStage()">删除</button>
-                  </div>
-                </div>
-                <div class="row-gap">
-                  <input class="input input-white" style="flex:1;min-width:200px;font-weight:500;" value="${esc(c.text)}" oninput="onEditCaption(${idx},this.value)" />
-                  <input class="input input-white" style="width:180px;" value="${esc(c.sticker || '')}" placeholder="金句吐槽贴纸（可选）" oninput="state.bundle.captions[${idx}].sticker=this.value" />
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-
-        <div>
-          <button class="btn btn-secondary btn-sm" onclick="state.showCorrections=!state.showCorrections;renderStage()">
-            ${state.showCorrections ? '收起专名批量纠偏' : '展开专名批量纠偏词表'}
-          </button>
-          ${state.showCorrections ? `
-            <div class="subtle pad-md stack-sm" style="margin-top:8px;">
-              <div class="row-between">
-                <span style="font-weight:600;">常用错字批量替换</span>
-                <button class="btn btn-secondary btn-sm" onclick="applyCorrectionsBatch()">一键批量替换</button>
-              </div>
-              <div class="row-gap">
-                ${corrs.map((p, pi) => `
-                  <span class="tag tag-neutral mono">
-                    ${esc(p[0])} -> ${esc(p[1])}
-                    <span style="cursor:pointer;margin-left:4px;color:var(--danger);" onclick="state.bundle.corrections.splice(${pi},1);renderStage()">x</span>
-                  </span>
-                `).join('')}
-              </div>
-              <div class="row-gap">
-                <input class="input input-white mono" style="width:140px;" value="${esc(state.newCorrSrc)}" placeholder="错别字" oninput="state.newCorrSrc=this.value" />
-                <input class="input input-white mono" style="width:140px;" value="${esc(state.newCorrDst)}" placeholder="正确词" oninput="state.newCorrDst=this.value" />
-                <button class="btn btn-secondary btn-sm" onclick="addCorrectionRule()">+ 添加</button>
-              </div>
-            </div>
-          ` : ''}
-        </div>
-      </div>
-
-      <div class="col-4 stack-md">
-        <div class="surface pad-md stack-sm">
-          <div style="font-weight:600;">自动字幕与音效配置</div>
-          <div class="subtle pad-sm stack-sm" style="font-size:12px;">
-            <div>· 字体：综艺圆体 + 暖棕描边（自动避让抖音底部遮挡区）</div>
-            <div>· 音效：已内置转场、打卡、吐槽贴纸轻音量分层音效</div>
-          </div>
-          ${b.project.final_mp4_rel ? `
-            <button class="btn btn-secondary btn-full" onclick="openVideoModal('当前成片预览','${esc(b.project.final_mp4_rel)}')">
-              ${vcIcon('play', 13)} 预览已合成成片
-            </button>
-          ` : ''}
-        </div>
-
-        ${state.muxTask ? `
-          <div class="surface pad-md stack-sm">
-            <div class="row-between"><span style="font-weight:600;">${esc(state.muxTask.step || '')}</span><span class="mono">${state.muxTask.progress || 0}%</span></div>
-            <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${state.muxTask.progress || 0}%"></div></div>
-          </div>
-        ` : ''}
-      </div>
-    </div>
-    </div>
-  `;
+async function toggleOverlayChip(key) {
+  state.bundle.visual.overlays[key] = !state.bundle.visual.overlays[key];
+  renderView();
+  await autoSavePackaging();
 }
 
-function onEditCaption(idx, val) {
-  state.bundle.captions[idx].text = val;
-  renderStage();
+async function setBgmPath(rel) {
+  state.bundle.audio.bgm_path = rel;
+  renderView();
+  await autoSavePackaging();
 }
 
-function addCaptionRow() {
-  const caps = state.bundle.captions;
-  const lastEnd = caps.length ? Number(caps[caps.length - 1].end) : 0;
-  caps.push({ start: Number((lastEnd + 0.2).toFixed(2)), end: Number((lastEnd + 1.8).toFixed(2)), text: '新字幕文本', sticker: '' });
-  renderStage();
-}
-
-function splitOverLengthCaptions() {
-  const out = [];
-  for (const c of state.bundle.captions) {
-    const txt = (c.text || '').trim();
-    if (txt.length <= 12) {
-      out.push(c);
-      continue;
-    }
-    const mid = Math.ceil(txt.length / 2);
-    const tMid = Number((c.start + (c.end - c.start) * (mid / txt.length)).toFixed(2));
-    out.push({ start: c.start, end: tMid, text: txt.slice(0, mid), sticker: c.sticker || '' });
-    out.push({ start: tMid, end: c.end, text: txt.slice(mid), sticker: '' });
-  }
-  state.bundle.captions = out;
-  renderStage();
-  VCApi.toast('已对超长字幕执行断行拆分', 'ok');
-}
-
-function addCorrectionRule() {
-  if (!state.newCorrSrc.trim() || !state.newCorrDst.trim()) return;
-  state.bundle.corrections.push([state.newCorrSrc.trim(), state.newCorrDst.trim()]);
-  state.newCorrSrc = '';
-  state.newCorrDst = '';
-  renderStage();
-}
-
-function applyCorrectionsBatch() {
-  const corrs = state.bundle.corrections || [];
-  let changed = 0;
-  state.bundle.captions.forEach(c => {
-    let t = c.text || '';
-    corrs.forEach(([src, dst]) => {
-      if (src && t.includes(src)) {
-        t = t.split(src).join(dst);
-        changed += 1;
-      }
-    });
-    c.text = t;
-  });
-  renderStage();
-  VCApi.toast(`已替换 ${changed} 处`, 'ok');
-}
-
-async function saveCaptionsToServer() {
-  try {
-    state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/captions`, {
-      captions: state.bundle.captions,
-      corrections: state.bundle.corrections,
-      sfx: state.bundle.sfx,
-    });
-    VCApi.toast('字幕已保存', 'ok');
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
-}
-
-async function startFunAsrTranscribe() {
-  try {
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/captions/transcribe`, {});
-    state.asrTask = res.task;
-    renderStage();
-    VCApi.pollTask(
-      res.task.id,
-      (t) => { state.asrTask = t; renderStage(); },
-      async (t) => {
-        state.asrTask = null;
-        VCApi.toast(`字幕识别完成（${t.result?.count || 0} 条）`, 'ok');
-        await loadProject(state.projectId);
-      },
-      (t) => { state.asrTask = t; renderStage(); VCApi.toast(t.error || '识别失败', 'error'); }
-    );
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
-}
-
-async function startMuxFinal() {
-  try {
-    await saveCaptionsToServer();
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/mux`, {});
-    state.muxTask = res.task;
-    renderStage();
-    VCApi.pollTask(
-      res.task.id,
-      (t) => { state.muxTask = t; renderStage(); },
-      async () => {
-        state.muxTask = null;
-        VCApi.toast('终版成片已合成', 'ok');
-        await loadProject(state.projectId);
-        goStage(5);
-      },
-      (t) => { state.muxTask = t; renderStage(); VCApi.toast(t.error || '合片失败', 'error'); }
-    );
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
-}
-
-// ---------------- STEP 05: COVER & DELIVERY ----------------
-
-function renderStage5() {
-  const b = state.bundle;
-  if (!b) return '<div class="surface pad-lg muted">请先选择项目。</div>';
-  const cover = b.cover;
-  const qa = b.qa;
-  const checks = qa.checks || {};
-  const metrics = qa.metrics || {};
-  const beats = b.script?.beats || [];
-  const doneCount = Object.values(checks).filter(Boolean).length;
-  const totalCount = Object.keys(checks).length;
-
-  return `
-    <div class="stack-lg">
-      ${!b.project.base_mp4_rel ? `
-        <div class="surface pad-md row-between" style="border-color:var(--warn);background:var(--warn-soft);">
-          <div>
-            <div style="font-weight:600;color:var(--warn);">尚未根据当前剧本生成底片视频</div>
-            <div class="muted" style="font-size:12px;">请先返回「03 生成视频与包装」点击生成底片视频，再进行字幕合片。</div>
-          </div>
-          <button class="btn btn-primary btn-sm" onclick="goStage(3)">返回 03 生成视频</button>
-        </div>
-      ` : ''}
-      <div class="grid-12">
-      <!-- Left: Vertical Cover -->
-      <div class="col-6 surface pad-md stack-md">
-        <div class="row-between">
-          <span style="font-weight:600;">竖版封面制作（1080×1440）</span>
-          <div class="row-gap">
-            <label class="row-gap muted" style="cursor:pointer;font-size:11px;">
-              <input type="checkbox" ${cover.split_mode ? 'checked' : ''} onchange="state.bundle.cover.split_mode=this.checked;renderCoverCanvasPreview()" />
-              上下双图拼接
-            </label>
-            <label class="row-gap muted" style="cursor:pointer;font-size:11px;">
-              <input type="checkbox" ${cover.safezone ? 'checked' : ''} onchange="state.bundle.cover.safezone=this.checked;renderCoverCanvasPreview()" />
-              安全区线
-            </label>
-            <button class="btn btn-secondary btn-sm" onclick="state.coverFeedMode=!state.coverFeedMode;renderStage()">
-              ${vcIcon('smartphone', 12)} ${state.coverFeedMode ? '返回编辑' : '主页小图预览'}
-            </button>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div>
-            <label class="field-label">封面主标题</label>
-            <input class="input" value="${esc(cover.headline)}" oninput="state.bundle.cover.headline=this.value;renderCoverCanvasPreview()" />
-          </div>
-          <div>
-            <label class="field-label">顶部小标</label>
-            <input class="input mono" value="${esc(cover.kicker)}" oninput="state.bundle.cover.kicker=this.value;renderCoverCanvasPreview()" />
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div>
-            <label class="field-label">选择主画面镜头</label>
-            <select class="select" onchange="loadCoverFrame('top', this.value)">
-              <option value="">-- 默认渐变背景或选镜头 --</option>
-              ${beats.map((bt, bi) => `<option value="${bi}" ${cover.top_frame === String(bi) ? 'selected' : ''}>#${bi + 1} ${esc(bt.src)} ${esc(bt.note || '')}</option>`).join('')}
-            </select>
-          </div>
-          <div>
-            <label class="field-label">第二对比镜头（双图模式）</label>
-            <select class="select" onchange="loadCoverFrame('bottom', this.value)">
-              <option value="">-- 选择第二画面 --</option>
-              ${beats.map((bt, bi) => `<option value="${bi}" ${cover.bottom_frame === String(bi) ? 'selected' : ''}>#${bi + 1} ${esc(bt.src)} ${esc(bt.note || '')}</option>`).join('')}
-            </select>
-          </div>
-        </div>
-
-        ${!state.coverFeedMode ? `
-          <div style="display:flex;justify-content:center;padding:4px 0;">
-            <canvas id="coverPreviewCanvas" width="270" height="360" style="border-radius:10px;border:1px solid var(--border-strong);box-shadow:0 8px 24px rgba(31,25,21,0.12);"></canvas>
-          </div>
-        ` : `
-          <div class="subtle pad-md stack-sm">
-            <div class="muted" style="font-size:11px;text-align:center;">3 列主页小图展示效果</div>
-            <div class="grid-3">
-              <div style="aspect-ratio:3/4;border-radius:8px;overflow:hidden;border:2px solid var(--brand);display:flex;align-items:center;justify-content:center;background:#2C2621;padding:6px;text-align:center;">
-                <span style="color:#fff;font-size:10px;font-weight:700;line-height:1.3;">${esc(cover.headline)}</span>
-              </div>
-              <div class="surface muted" style="aspect-ratio:3/4;display:flex;align-items:center;justify-content:center;font-size:11px;">往期作品</div>
-              <div class="surface muted" style="aspect-ratio:3/4;display:flex;align-items:center;justify-content:center;font-size:11px;">往期作品</div>
-            </div>
-          </div>
-        `}
-
-        <div class="row-between">
-          <span class="muted mono" style="font-size:11px;">${cover.exported_clean ? `已保存：${esc(cover.exported_clean)}` : '1:1 转发安全区保护'}</span>
-          <button class="btn btn-primary" onclick="exportCoverFiles()">${vcIcon('download', 13)} 导出高清封面</button>
-        </div>
-      </div>
-
-      <!-- Right: Final Player & QA -->
-      <div class="col-6 stack-md">
-        <div class="surface pad-md row-between">
-          <div>
-            <div style="font-weight:600;">成片质检与保真度评分</div>
-            <div class="muted mono" style="font-size:11px;">响度 ${metrics.lufs ?? '-'} LUFS · 字幕最长 ${metrics.max_caption_chars ?? '-'} 字</div>
-          </div>
-          <div style="text-align:right;">
-            <div class="mono" style="font-size:24px;font-weight:700;color:var(--ok);">${metrics.fidelity_score ?? '--'}<span class="muted" style="font-size:12px;font-weight:400;">/100</span></div>
-            <div class="mono" style="font-size:10px;color:var(--ok);">${esc(metrics.fidelity_status || '点击右上角一键质检')}</div>
-          </div>
-        </div>
-
-        ${state.qaTask ? `
-          <div class="surface pad-md stack-sm">
-            <div class="row-between"><span>${esc(state.qaTask.step || '')}</span><span class="mono">${state.qaTask.progress || 0}%</span></div>
-            <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${state.qaTask.progress || 0}%"></div></div>
-          </div>
-        ` : ''}
-
-        ${b.project.final_mp4_rel ? `
-          <div class="surface pad-md stack-sm">
-            <div class="row-between">
-              <span style="font-weight:600;">终版成片播放</span>
-              <span class="mono muted" style="font-size:11px;">${esc(b.project.final_mp4_rel)}</span>
-            </div>
-            <video class="preview-player" controls preload="metadata" src="/api/media?path=${encodeURIComponent(b.project.final_mp4_rel)}" style="max-height:260px;"></video>
-          </div>
-        ` : ''}
-
-        <div class="surface pad-md stack-sm">
-          <div class="row-between">
-            <span style="font-weight:600;">交付抽检清单（${doneCount} / ${totalCount}）</span>
-            <span class="tag ${doneCount === totalCount ? 'tag-ok' : 'tag-brand'}">${doneCount === totalCount ? '可发布' : '待确认'}</span>
-          </div>
-
-          ${qa.qa_contact_rel ? `
-            <a href="/api/media?path=${encodeURIComponent(qa.qa_contact_rel)}" target="_blank" class="subtle pad-sm row-between">
-              <span>查看成片 12 点质检联系表</span>
-              <span class="mono">${esc(qa.qa_contact_rel)}</span>
-            </a>
-          ` : ''}
-
-          ${[
-            ['v_contact', '画面抽帧正常（无黑帧、字幕贴纸不挡脸）'],
-            ['v_mosaic', '隐私遮挡到位，倒拍镜头方向正确'],
-            ['v_rotate', '色彩通透自然，无过曝泛白'],
-            ['a_intro', '片头与音乐衔接自然'],
-            ['a_dialogue', '口播清晰，背景音乐音量适中'],
-            ['a_outro', '片尾音频平滑淡出收口'],
-          ].map(([k, lbl], idx) => {
-            const slice = idx >= 3 ? (qa.audio_slices || [])[idx - 3] : null;
-            return `
-              <div class="subtle pad-sm row-between">
-                <label class="row-gap" style="cursor:pointer;">
-                  <input type="checkbox" ${checks[k] ? 'checked' : ''} onchange="toggleQaCheck('${k}', this.checked)" />
-                  <span>${lbl}</span>
-                </label>
-                ${slice ? `<audio controls style="height:26px;width:160px;" src="/api/media?path=${encodeURIComponent(slice.rel_path)}"></audio>` : ''}
-              </div>
-            `;
-          }).join('')}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function loadCoverFrame(slot, beatIdxStr) {
-  if (beatIdxStr === '') {
-    state.coverImages[slot] = null;
-    state.bundle.cover[`${slot}_frame`] = null;
-    renderCoverCanvasPreview();
+function openCategoryLabCompare(cat) {
+  if (cat === 'motion') {
+    openMotionDemosModal();
     return;
   }
-  const bi = parseInt(beatIdxStr, 10);
-  const beat = state.bundle.script.beats[bi];
-  if (!beat) return;
-  state.bundle.cover[`${slot}_frame`] = String(bi);
-  const rel = getBeatSrcRel(beat);
-  const sec = ((Number(beat.in) + Number(beat.out)) / 2).toFixed(2);
-  const img = new Image();
-  img.onload = () => {
-    state.coverImages[slot] = img;
-    renderCoverCanvasPreview();
+  const asset = (state.workspace?.compare_assets || {})[cat] || {};
+  const titleMap = {
+    subtitle: '字幕四方案实拍对比图',
+    color: '画面调色四方案实拍对比图',
+    beauty: '人物美颜实拍前后对比视频',
+    spotlight: '高光人物特写 4 风格对比',
   };
-  img.src = `/api/frame?video=${encodeURIComponent(rel)}&sec=${sec}&rotate_180=${beat.rotate_180 ? 1 : 0}&grid=0`;
-}
-
-function drawCoverToCanvas(canvas, showSafeZone) {
-  const W = canvas.width;
-  const H = canvas.height;
-  const scale = W / 1080;
-  const ctx = canvas.getContext('2d');
-  const cover = state.bundle.cover;
-
-  const drawCropped = (img, dx, dy, dw, dh) => {
-    if (!img) return false;
-    const ir = img.width / img.height;
-    const dr = dw / dh;
-    let sx = 0, sy = 0, sw = img.width, sh = img.height;
-    if (ir > dr) {
-      sw = img.height * dr;
-      sx = (img.width - sw) / 2;
-    } else {
-      sh = img.width / dr;
-      sy = (img.height - sh) / 2;
-    }
-    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
-    return true;
-  };
-
-  ctx.clearRect(0, 0, W, H);
-  if (cover.split_mode) {
-    if (!drawCropped(state.coverImages.top, 0, 0, W, H / 2)) {
-      const g1 = ctx.createLinearGradient(0, 0, 0, H / 2);
-      g1.addColorStop(0, '#332E2A'); g1.addColorStop(1, '#4A433D');
-      ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H / 2);
-    }
-    if (!drawCropped(state.coverImages.bottom || state.coverImages.top, 0, H / 2, W, H / 2)) {
-      const g2 = ctx.createLinearGradient(0, H / 2, 0, H);
-      g2.addColorStop(0, '#7C2D12'); g2.addColorStop(1, '#431407');
-      ctx.fillStyle = g2; ctx.fillRect(0, H / 2, W, H / 2);
-    }
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, H / 2 - 2 * scale, W, 4 * scale);
-  } else {
-    if (!drawCropped(state.coverImages.top, 0, 0, W, H)) {
-      const g = ctx.createLinearGradient(0, 0, 0, H);
-      g.addColorStop(0, '#2F2924'); g.addColorStop(1, '#6B3418');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    }
-  }
-
-  const vig = ctx.createLinearGradient(0, 0, 0, H);
-  vig.addColorStop(0, 'rgba(0,0,0,0.15)');
-  vig.addColorStop(0.5, 'rgba(0,0,0,0.28)');
-  vig.addColorStop(1, 'rgba(0,0,0,0.35)');
-  ctx.fillStyle = vig;
-  ctx.fillRect(0, 0, W, H);
-
-  const cardX = 96 * scale;
-  const cardW = 888 * scale;
-  const cardY = 470 * scale;
-  const cardH = 380 * scale;
-  ctx.fillStyle = 'rgba(20, 16, 13, 0.72)';
-  ctx.beginPath();
-  ctx.roundRect(cardX, cardY, cardW, cardH, 32 * scale);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-  ctx.lineWidth = Math.max(1, 3 * scale);
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#FCD34D';
-  ctx.font = `700 ${Math.round(34 * scale)}px "SF Mono", Menlo, sans-serif`;
-  ctx.fillText((cover.kicker || 'DAILY VLOG').toUpperCase(), W / 2, cardY + 86 * scale);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 ${Math.round(64 * scale)}px "PingFang SC", sans-serif`;
-  const text = cover.headline || '';
-  const maxLineW = cardW - 72 * scale;
-  const lines = [];
-  let line = '';
-  for (const ch of text) {
-    const test = line + ch;
-    if (ctx.measureText(test).width > maxLineW && line) {
-      lines.push(line);
-      line = ch;
-    } else {
-      line = test;
-    }
-  }
-  if (line) lines.push(line);
-  const startY = cardY + 178 * scale;
-  lines.slice(0, 3).forEach((ln, li) => {
-    ctx.fillText(ln, W / 2, startY + li * 82 * scale);
-  });
-
-  if (showSafeZone) {
-    ctx.fillStyle = 'rgba(220, 38, 38, 0.25)';
-    ctx.fillRect(0, 0, W, 130 * scale);
-    ctx.fillRect(0, 1270 * scale, W, 170 * scale);
-    ctx.strokeStyle = '#10B981';
-    ctx.lineWidth = Math.max(1.5, 4 * scale);
-    ctx.strokeRect(76 * scale, 180 * scale, 928 * scale, 1080 * scale);
-    ctx.fillStyle = '#10B981';
-    ctx.font = `700 ${Math.round(28 * scale)}px monospace`;
-    ctx.textAlign = 'left';
-    ctx.fillText('1:1 SAFE ZONE (76-1004, 180-1260)', 84 * scale, 170 * scale);
+  if (asset.video_rel) {
+    openVideoModal(titleMap[cat] || '实拍对比视频', asset.video_rel);
+  } else if (asset.board_rel) {
+    openImageModal(titleMap[cat] || '实拍对比展板', asset.board_rel);
   }
 }
 
-function renderCoverCanvasPreview() {
-  const c = document.getElementById('coverPreviewCanvas');
-  if (!c || !state.bundle) return;
-  drawCoverToCanvas(c, Boolean(state.bundle.cover.safezone));
-}
-
-async function exportCoverFiles() {
-  const cleanCanvas = document.createElement('canvas');
-  cleanCanvas.width = 1080;
-  cleanCanvas.height = 1440;
-  drawCoverToCanvas(cleanCanvas, false);
-
-  const safeCanvas = document.createElement('canvas');
-  safeCanvas.width = 1080;
-  safeCanvas.height = 1440;
-  drawCoverToCanvas(safeCanvas, true);
-
+async function startProduce(preview = false) {
+  await autoSavePackaging();
   try {
-    state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/cover`, {
-      clean_png_b64: cleanCanvas.toDataURL('image/png'),
-      safezone_png_b64: safeCanvas.toDataURL('image/png'),
-      meta: state.bundle.cover,
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/produce`, {
+      preview,
+      run_asr: true,
     });
-    renderAll();
-    VCApi.toast('已导出 1080×1440 封面与安全区核验图', 'ok');
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
-}
-
-async function toggleQaCheck(key, val) {
-  state.bundle.qa.checks[key] = val;
-  try {
-    state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/qa/checks`, {
-      checks: state.bundle.qa.checks,
-    });
-    renderStage();
-  } catch (err) {
-    VCApi.toast(err.message, 'error');
-  }
-}
-
-async function startQaEval() {
-  try {
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/qa`, {});
-    state.qaTask = res.task;
-    renderStage();
+    state.activeTask = res.task;
+    setBgStatus(true, preview ? '正在生成预览...' : '正在高清出片...');
+    renderView();
     VCApi.pollTask(
       res.task.id,
-      (t) => { state.qaTask = t; renderStage(); },
+      t => { state.activeTask = t; setBgStatus(true, `${t.step || '出片中'} ${t.progress || 0}%`); if (state.activeTab === 'effects') renderView(); },
       async () => {
-        state.qaTask = null;
-        VCApi.toast('成片质检完成', 'ok');
-        await loadProject(state.projectId);
+        state.activeTask = null;
+        setBgStatus(false, '后台空闲');
+        VCApi.toast('成片已就绪，已为您打开审片台', 'ok');
+        await syncWorkspace(false);
+        switchTab('review');
       },
-      (t) => { state.qaTask = t; renderStage(); VCApi.toast(t.error || '质检失败', 'error'); }
+      t => {
+        state.activeTask = null;
+        setBgStatus(false, '出片出错');
+        VCApi.toast(t.error || '出片失败', 'error');
+        renderView();
+      }
     );
   } catch (err) {
     VCApi.toast(err.message, 'error');
   }
 }
 
-async function exportJianYing() {
+function openMotionDemosModal() {
+  const demos = state.workspace?.lab_demos || [];
+  openModal('动效四风格实拍对比', `
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;">
+      ${demos.map(d => `
+        <div class="clip-tile" onclick="${d.video_rel ? `openVideoModal('${esc(d.label)} · 四风格对比','${esc(d.video_rel)}')` : ''}">
+          <div class="clip-thumb">
+            ${d.board_rel ? `<img src="/api/media?path=${encodeURIComponent(d.board_rel)}" alt="${esc(d.label)}" />` : ''}
+          </div>
+          <div class="clip-meta row-between">
+            <span style="font-weight:600;font-size:12px;">${esc(d.label)}</span>
+            ${vcIcon('play', 12)}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `);
+}
+
+// ---------------- VIEW 4: MINIMAL CINEMA REVIEW STUDIO ----------------
+
+function renderReviewView() {
+  const b = state.bundle;
+  const tmap = state.timelineMap || { duration: b.project.est_duration || 0, segments: [], versions: b.versions || [] };
+  const segs = tmap.segments || [];
+  const totalDur = Math.max(0.1, Number(tmap.duration) || 0.1);
+  const vers = tmap.versions?.length ? tmap.versions : (b.versions || []);
+  const videoRel = state.activeVideoRel || tmap.video_rel || b.project.final_mp4_rel || b.project.base_mp4_rel || '';
+  const reviews = b.reviews || [];
+  const openCnt = reviews.filter(r => r.status !== 'resolved').length;
+  const curSeg = segs[state.curSegIdx] || segs[0] || null;
+  const d = state.draft;
+
+  if (!videoRel) {
+    return `
+      <div class="container-md" style="padding-top:88px;text-align:center;">
+        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">当前任务还没有成片</div>
+        <div class="muted" style="margin-bottom:20px;">去选好色调动效点一键出片，或等 AI 导演渲好后点右上角「刷新」。</div>
+        <button class="btn btn-primary" onclick="switchTab('effects')">去选效果并出片</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="review-stage">
+      <!-- Left Cinema & Clean Segment Bar -->
+      <section class="cinema-pane">
+        <div class="row-between">
+          <div class="row">
+            ${vers.length > 1 ? `
+              <select class="select" style="width:170px;padding:5px 10px;font-size:12px;" onchange="switchVersion(this.value)">
+                ${vers.map(v => `<option value="${esc(v.rel_path)}" ${v.rel_path === videoRel ? 'selected' : ''}>${esc(v.id)} · ${esc(v.label)}</option>`).join('')}
+              </select>
+            ` : `<span class="muted" style="font-size:12px;">${esc(vers[0]?.label || '当前成片')}</span>`}
+          </div>
+          <div class="row">
+            <button class="btn btn-subtle btn-sm mono" onclick="cycleReviewSpeed()">${state.playbackRate}x</button>
+            <button class="btn btn-subtle btn-sm" onclick="stepReviewSeg(-1)" title="上一镜">${vcIcon('skipBack', 12)}</button>
+            <button class="btn btn-subtle btn-sm" onclick="stepReviewSeg(1)" title="下一镜">${vcIcon('skipForward', 12)}</button>
+          </div>
+        </div>
+
+        <div class="cinema-box">
+          <video id="reviewPlayer" controls preload="metadata" crossorigin="anonymous" src="/api/media?path=${encodeURIComponent(videoRel)}"></video>
+        </div>
+
+        <!-- Clean Segment Timeline -->
+        <div>
+          <div id="tlBar" class="timeline-bar">
+            <div id="tlHead" class="tl-head" style="left:${Math.min(100, (state.curTime / totalDur) * 100)}%;"></div>
+            ${segs.map((seg, si) => {
+              const pct = Math.max(0.7, (seg.tl_dur / totalDur) * 100);
+              return `<button class="tl-seg ${seg.keep_audio ? '' : 'broll'} ${si === state.curSegIdx ? 'active' : ''}" data-seg="${si}" style="width:${pct}%;" title="#${seg.beat_no} ${esc(seg.src)} (${fmtTime(seg.tl_start)})" onclick="seekReview(${seg.tl_start}, true)"></button>`;
+            }).join('')}
+          </div>
+
+          ${reviews.some(r => r.scope !== 'global' && r.time_s != null) ? `
+            <div class="tl-pins">
+              ${reviews.filter(r => r.scope !== 'global' && r.time_s != null).map(r => {
+                const left = Math.max(0.5, Math.min(99.5, (Number(r.time_s) / totalDur) * 100));
+                return `<button class="tl-pin ${r.status === 'resolved' ? 'resolved' : ''}" style="left:${left}%;" title="${fmtTime(r.time_s)} ${esc(r.comment)}" onclick="seekReview(${Math.max(0, Number(r.time_s) - 0.8)}, true)"></button>`;
+              }).join('')}
+            </div>
+          ` : ''}
+
+          <div class="row-between" style="margin-top:8px;font-size:12px;">
+            <div id="hudSeg" class="row truncate" style="gap:8px;flex:1;min-width:0;">
+              ${curSeg ? `
+                <span class="mono" style="font-weight:600;color:var(--accent);">#${curSeg.beat_no}</span>
+                <span class="mono" style="font-weight:600;">${esc(curSeg.src)}</span>
+                <span class="muted truncate">${esc(curSeg.caption_preview || curSeg.chapter || '')}</span>
+              ` : '<span class="muted">点击时间轴色块快速跳镜</span>'}
+            </div>
+            <span id="hudTime" class="mono muted">${fmtTimeExact(state.curTime)} / ${fmtTimeExact(totalDur)}</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Clean Comment Thread -->
+      <aside class="comments-pane">
+        <div class="comments-head">
+          <div class="row" style="gap:6px;">
+            <span style="font-weight:600;font-size:13.5px;">审稿意见</span>
+            ${openCnt > 0 ? `<span class="pill-count mono">${openCnt} 待改</span>` : '<span class="dim" style="font-size:11.5px;">全部已处理</span>'}
+          </div>
+          <div class="row" style="gap:4px;">
+            <button class="btn btn-primary btn-sm" onclick="copyReviewHandoff()" ${openCnt === 0 ? 'disabled' : ''}>
+              ${vcIcon('copy', 12)} 复制给 AI 修改
+            </button>
+            <a class="icon-btn" title="下载 Markdown" href="/api/projects/${encodeURIComponent(state.projectId)}/reviews/export" target="_blank">${vcIcon('download', 13)}</a>
+          </div>
+        </div>
+
+        <div class="comments-list">
+          ${reviews.length === 0 ? `
+            <div class="muted" style="text-align:center;padding:56px 16px;font-size:12.5px;line-height:1.8;">
+              看片时在下方直接打字回车，<br/>会自动记住当前秒数和对应镜头。
+            </div>
+          ` : reviews.map(r => {
+            const isRes = r.status === 'resolved';
+            return `
+              <div class="comment-item ${isRes ? 'resolved' : ''}">
+                <div class="row-between">
+                  <div class="row" style="gap:6px;">
+                    ${r.scope === 'global'
+                      ? '<span class="muted" style="font-size:11px;font-weight:600;">整片意见</span>'
+                      : `<button class="ts-btn mono" onclick="seekReview(${Math.max(0, Number(r.time_s) - 0.8)}, true)">${vcIcon('play', 9)} ${fmtTime(r.time_s)}</button>`}
+                    ${r.beat_no ? `<span class="mono muted" style="font-size:11px;">#${r.beat_no} ${esc(r.src)}</span>` : ''}
+                  </div>
+                  <div class="row" style="gap:2px;">
+                    <button class="icon-btn" title="${isRes ? '重新打开' : '标记已解决'}" onclick="toggleReviewStatus('${esc(r.id)}','${isRes ? 'open' : 'resolved'}')">${vcIcon('check', 13)}</button>
+                    <button class="icon-btn" title="删除" onclick="deleteReview('${esc(r.id)}')">×</button>
+                  </div>
+                </div>
+                <div style="display:flex;gap:10px;align-items:flex-start;">
+                  ${r.snapshot_rel ? `<img class="comment-shot" src="/api/media?path=${encodeURIComponent(r.snapshot_rel)}" alt="截帧" onclick="openImageModal('截帧 ${fmtTime(r.time_s)}','${esc(r.snapshot_rel)}')" />` : ''}
+                  <div style="flex:1;min-width:0;">
+                    <div style="font-size:12.5px;line-height:1.55;">${esc(r.comment)}</div>
+                    <div class="dim" style="font-size:11px;margin-top:3px;">${esc(r.category)}${r.caption_text ? ' · ' + esc(r.caption_text) : ''}</div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <!-- Pinned Chat-Style Composer -->
+        <div class="composer">
+          <div class="composer-ctx">
+            <span id="composerCtxLabel" class="mono" style="color:var(--accent);font-weight:600;">
+              ${d.scope === 'global' ? '整片通用意见' : `${fmtTime(d.time_s)} · ${d.beat_no ? '#' + d.beat_no + ' ' + esc(d.src) : '当前时间点'}`}
+            </span>
+            <button class="btn btn-subtle btn-sm" style="padding:2px 6px;font-size:11px;" onclick="toggleDraftScope()">
+              ${d.scope === 'global' ? '改回绑定片段' : '改为整片意见'}
+            </button>
+          </div>
+
+          <div class="cat-row">
+            ${QUICK_CATS.map(cat => `
+              <button class="cat-tag ${d.category === cat ? 'active' : ''}" onclick="state.draft.category='${esc(cat)}';renderComposerCats()">${esc(cat)}</button>
+            `).join('')}
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:flex-end;">
+            <textarea
+              id="commentBox"
+              class="textarea"
+              rows="2"
+              placeholder="播到哪里直接输入修改意见，按回车发送..."
+              onfocus="lockReviewMoment(false)"
+              oninput="state.draft.comment=this.value"
+              onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();submitReview();}"
+            >${esc(d.comment)}</textarea>
+            <button class="btn btn-primary" style="height:40px;padding:0 14px;flex-shrink:0;" onclick="submitReview()">发送</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  `;
+}
+
+function resetDraftToSegment(seg) {
+  if (seg) {
+    state.draft.time_s = seg.tl_start || 0;
+    state.draft.beat_idx = seg.idx;
+    state.draft.beat_no = seg.beat_no;
+    state.draft.src = seg.src;
+    state.draft.chapter = seg.chapter || '';
+    state.draft.trim_range = `${seg.in_s}s-${seg.out_s}s`;
+    state.draft.caption_text = seg.caption_preview || '';
+  } else {
+    state.draft.time_s = 0;
+    state.draft.beat_idx = null;
+    state.draft.beat_no = null;
+    state.draft.src = '';
+    state.draft.chapter = '';
+    state.draft.trim_range = '';
+    state.draft.caption_text = '';
+  }
+  state.draft.snapshot_b64 = '';
+}
+
+function findSegAt(t) {
+  const segs = state.timelineMap?.segments || [];
+  if (!segs.length) return { idx: -1, seg: null };
+  for (let i = 0; i < segs.length; i++) {
+    if (t >= segs[i].tl_start - 0.02 && t < segs[i].tl_end + 0.02) return { idx: i, seg: segs[i] };
+  }
+  const idx = t >= segs[segs.length - 1].tl_start ? segs.length - 1 : 0;
+  return { idx, seg: segs[idx] };
+}
+
+function findCapAt(t) {
+  const caps = state.timelineMap?.captions || state.bundle?.captions || [];
+  const hit = caps.find(c => t >= Number(c.start) - 0.1 && t <= Number(c.end) + 0.15);
+  return hit ? hit.text : '';
+}
+
+function bindReviewPlayer() {
+  const v = document.getElementById('reviewPlayer');
+  if (!v) return;
+  v.playbackRate = state.playbackRate;
+
+  const tick = () => {
+    const t = Number(v.currentTime || 0);
+    state.curTime = t;
+    const dur = Math.max(0.1, Number(state.timelineMap?.duration || v.duration || 0.1));
+    const { idx, seg } = findSegAt(t);
+    const cap = findCapAt(t);
+
+    const head = document.getElementById('tlHead');
+    if (head) head.style.left = `${Math.min(100, (t / dur) * 100)}%`;
+
+    const hudTime = document.getElementById('hudTime');
+    if (hudTime) hudTime.textContent = `${fmtTimeExact(t)} / ${fmtTimeExact(dur)}`;
+
+    if (idx !== state.curSegIdx) {
+      state.curSegIdx = idx;
+      const bar = document.getElementById('tlBar');
+      if (bar) {
+        bar.querySelectorAll('.tl-seg').forEach(el => el.classList.toggle('active', Number(el.dataset.seg) === idx));
+      }
+    }
+
+    const hudSeg = document.getElementById('hudSeg');
+    if (hudSeg && seg) {
+      hudSeg.innerHTML = `
+        <span class="mono" style="font-weight:600;color:var(--accent);">#${seg.beat_no}</span>
+        <span class="mono" style="font-weight:600;">${esc(seg.src)}</span>
+        <span class="muted truncate">${esc(cap || seg.caption_preview || seg.chapter || '')}</span>
+      `;
+    }
+
+    // Keep unlocked composer context gently synced while scrubbing
+    if (state.draft.scope === 'clip' && document.activeElement?.id !== 'commentBox') {
+      state.draft.time_s = Number(t.toFixed(2));
+      if (seg) {
+        state.draft.beat_idx = idx;
+        state.draft.beat_no = seg.beat_no;
+        state.draft.src = seg.src;
+        state.draft.chapter = seg.chapter || '';
+        state.draft.trim_range = `${seg.in_s}s-${seg.out_s}s`;
+        state.draft.caption_text = cap || seg.caption_preview || '';
+      }
+      const ctxEl = document.getElementById('composerCtxLabel');
+      if (ctxEl) {
+        ctxEl.textContent = `${fmtTime(t)} · ${seg ? '#' + seg.beat_no + ' ' + seg.src : '当前时间点'}`;
+      }
+    }
+  };
+
+  v.ontimeupdate = tick;
+  v.onseeked = tick;
+  v.onloadedmetadata = tick;
+}
+
+function captureFrame(v) {
+  if (!v || !v.videoWidth || !v.videoHeight) return '';
   try {
-    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/export-jianying`, {});
-    VCApi.toast(`剪映草稿已导出：${res.draft_dir}`, 'ok');
+    const scale = Math.min(1, 240 / v.videoWidth);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(v.videoWidth * scale));
+    c.height = Math.max(1, Math.round(v.videoHeight * scale));
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.76);
+  } catch (_) {
+    return '';
+  }
+}
+
+function lockReviewMoment(shouldFocus = false) {
+  const v = document.getElementById('reviewPlayer');
+  if (v) {
+    v.pause();
+    const t = Number(v.currentTime || 0);
+    const { idx, seg } = findSegAt(t);
+    const cap = findCapAt(t);
+    state.draft.time_s = Number(t.toFixed(2));
+    state.draft.beat_idx = idx >= 0 ? idx : null;
+    state.draft.beat_no = seg ? seg.beat_no : null;
+    state.draft.src = seg ? seg.src : '';
+    state.draft.chapter = seg ? seg.chapter : '';
+    state.draft.trim_range = seg ? `${seg.in_s}s-${seg.out_s}s` : '';
+    state.draft.caption_text = cap || (seg?.caption_preview || '');
+    state.draft.snapshot_b64 = captureFrame(v);
+    const ctxEl = document.getElementById('composerCtxLabel');
+    if (ctxEl && state.draft.scope === 'clip') {
+      ctxEl.textContent = `${fmtTime(t)} · ${seg ? '#' + seg.beat_no + ' ' + seg.src : '当前时间点'}`;
+    }
+  }
+  if (shouldFocus) {
+    const box = document.getElementById('commentBox');
+    if (box) box.focus();
+  }
+}
+
+function toggleDraftScope() {
+  state.draft.scope = state.draft.scope === 'global' ? 'clip' : 'global';
+  renderView();
+}
+
+function renderComposerCats() {
+  document.querySelectorAll('.cat-tag').forEach(btn => {
+    btn.classList.toggle('active', btn.textContent === state.draft.category);
+  });
+}
+
+function seekReview(sec, play = false) {
+  const v = document.getElementById('reviewPlayer');
+  if (!v) return;
+  v.currentTime = Math.max(0, Number(sec) || 0);
+  if (play) v.play().catch(() => {});
+}
+
+function cycleReviewSpeed() {
+  const rates = [1.0, 1.5, 0.75];
+  const next = rates[(rates.indexOf(state.playbackRate) + 1) % rates.length];
+  state.playbackRate = next;
+  const v = document.getElementById('reviewPlayer');
+  if (v) v.playbackRate = next;
+  renderView();
+}
+
+function stepReviewSeg(delta) {
+  const segs = state.timelineMap?.segments || [];
+  if (!segs.length) return;
+  const nxt = Math.max(0, Math.min(segs.length - 1, (state.curSegIdx >= 0 ? state.curSegIdx : 0) + delta));
+  seekReview(segs[nxt].tl_start, true);
+}
+
+function switchVersion(rel) {
+  state.activeVideoRel = rel;
+  state.curTime = 0;
+  renderView();
+}
+
+async function submitReview() {
+  const text = (state.draft.comment || '').trim();
+  if (!text) return;
+  const d = state.draft;
+  const curVer = (state.timelineMap?.versions || state.bundle?.versions || []).find(v => v.rel_path === state.activeVideoRel);
+  try {
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/reviews`, {
+      scope: d.scope,
+      category: d.category,
+      comment: text,
+      time_s: d.time_s,
+      version_id: curVer?.id || '',
+      beat_idx: d.beat_idx,
+      beat_no: d.beat_no,
+      src: d.src,
+      chapter: d.chapter,
+      trim_range: d.trim_range,
+      caption_text: d.caption_text,
+      snapshot_b64: d.snapshot_b64,
+    });
+    state.bundle.reviews = res.reviews;
+    const open = res.reviews.filter(r => r.status !== 'resolved').length;
+    state.bundle.reviews_summary = { total: res.reviews.length, open, resolved: res.reviews.length - open };
+    state.draft.comment = '';
+    state.draft.snapshot_b64 = '';
+    VCApi.toast('已记下这条审稿意见', 'ok');
+    renderTaskRail();
+    renderTopBar();
+    renderView();
   } catch (err) {
     VCApi.toast(err.message, 'error');
   }
 }
 
-// ---------------- DRAWERS & MODAL ----------------
-
-async function toggleDrawer(kind) {
-  state.activeDrawer = kind;
-  document.getElementById('drawerBackdrop').classList.remove('hidden');
-  document.getElementById('sideDrawer').classList.remove('hidden');
-  const title = document.getElementById('drawerTitle');
-  const body = document.getElementById('drawerBody');
-
-  if (kind === 'templates') {
-    title.textContent = '风格模板库';
-    const tpls = state.workspace?.templates || [];
-    const curTpl = state.bundle?.project?.template_id || '';
-    body.innerHTML = tpls.map(t => `
-      <div class="subtle pad-md stack-sm">
-        <div class="row-between">
-          <span style="font-weight:600;">${esc(t.name)}</span>
-          ${t.id === curTpl ? '<span class="tag tag-brand">当前使用</span>' : `<span class="mono dim" style="font-size:11px;">v${esc(t.version || 1)}</span>`}
-        </div>
-        <div class="muted" style="font-size:12px;">${esc(t.description || '')}</div>
-        <div class="grid-3 mono" style="font-size:11px;">
-          <div class="surface pad-sm">Hook P50<br><strong>${t.hook_p50}s</strong></div>
-          <div class="surface pad-sm">Body P50<br><strong>${t.body_p50}s</strong></div>
-          <div class="surface pad-sm">响度基准<br><strong>${t.lufs} LUFS</strong></div>
-        </div>
-      </div>
-    `).join('');
-  } else {
-    title.textContent = '后台任务日志';
-    try {
-      state.tasksList = await VCApi.get('/api/tasks');
-    } catch (e) {
-      state.tasksList = [];
-    }
-    if (!state.tasksList.length) {
-      body.innerHTML = '<div class="subtle pad-lg muted" style="text-align:center;">暂无任务记录</div>';
-      return;
-    }
-    body.innerHTML = state.tasksList.map(t => `
-      <div class="subtle pad-md stack-sm">
-        <div class="row-between">
-          <span style="font-weight:600;">${esc(t.name)}</span>
-          <span class="tag ${t.status === 'done' ? 'tag-ok' : (t.status === 'error' ? 'tag-danger' : 'tag-brand')}">${esc(t.status)}</span>
-        </div>
-        <div class="progress-bar-track"><div class="progress-bar-fill" style="width:${t.progress || 0}%"></div></div>
-        <div class="mono muted" style="font-size:11px;max-height:110px;overflow-y:auto;">${(t.logs || []).join('<br>')}</div>
-      </div>
-    `).join('');
+async function toggleReviewStatus(id, status) {
+  try {
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/reviews/${encodeURIComponent(id)}/update`, { status });
+    state.bundle.reviews = res.reviews;
+    const open = res.reviews.filter(r => r.status !== 'resolved').length;
+    state.bundle.reviews_summary = { total: res.reviews.length, open, resolved: res.reviews.length - open };
+    renderTaskRail();
+    renderTopBar();
+    renderView();
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
   }
 }
 
-function closeDrawer() {
-  state.activeDrawer = null;
-  document.getElementById('drawerBackdrop').classList.add('hidden');
-  document.getElementById('sideDrawer').classList.add('hidden');
+async function deleteReview(id) {
+  try {
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/reviews/${encodeURIComponent(id)}/delete`, {});
+    state.bundle.reviews = res.reviews;
+    const open = res.reviews.filter(r => r.status !== 'resolved').length;
+    state.bundle.reviews_summary = { total: res.reviews.length, open, resolved: res.reviews.length - open };
+    renderTaskRail();
+    renderTopBar();
+    renderView();
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+async function copyReviewHandoff() {
+  try {
+    const res = await VCApi.get(`/api/projects/${encodeURIComponent(state.projectId)}/reviews/export?format=json`);
+    const ok = await VCApi.copyText(res.markdown || '');
+    if (ok) VCApi.toast('已复制审稿修改单，直接发给 AI 导演即可', 'ok');
+    else openModal('复制以下修改单发给 AI 导演', `<textarea class="textarea mono" rows="12" readonly>${esc(res.markdown || '')}</textarea>`);
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+async function copyHandoff(stage = 'story') {
+  try {
+    const res = await VCApi.get(`/api/projects/${encodeURIComponent(state.projectId)}/handoff?stage=${encodeURIComponent(stage)}`);
+    const ok = await VCApi.copyText(res.prompt || '');
+    if (ok) VCApi.toast('已复制指令，直接发给本地 AI 导演即可', 'ok');
+    else openModal('复制以下指令发给 AI 导演', `<textarea class="textarea mono" rows="10" readonly>${esc(res.prompt || '')}</textarea>`);
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+// ---------------- MODALS: NEW TASK, EXPORT & DELIVERY, BACKGROUND TASKS ----------------
+
+function openNewTaskModal() {
+  const tpls = state.workspace?.templates || [];
+  openModal('新建剪辑任务', `
+    <div class="stack-md">
+      <div>
+        <label class="label">任务名称</label>
+        <input id="newTaskName" class="input" placeholder="例如：12月8日 探店日常" autofocus onkeydown="if(event.key==='Enter')confirmCreateTask()" />
+      </div>
+      <div>
+        <label class="label">节奏风格</label>
+        <select id="newTaskTpl" class="select">
+          ${tpls.map(t => `<option value="${esc(t.id)}">${esc(t.name)}（平均 ${t.body_p50}s/镜）</option>`).join('')}
+        </select>
+      </div>
+      <div>
+        <label class="label">给 AI 导演的备注（可选）</label>
+        <input id="newTaskNotes" class="input" placeholder="例如：突出人物反差与现场声音" onkeydown="if(event.key==='Enter')confirmCreateTask()" />
+      </div>
+      <div class="row-between" style="padding-top:6px;">
+        <span class="dim" style="font-size:11.5px;">创建后可直接拖入视频素材</span>
+        <button class="btn btn-primary" onclick="confirmCreateTask()">创建并添加素材</button>
+      </div>
+    </div>
+  `);
+  setTimeout(() => document.getElementById('newTaskName')?.focus(), 40);
+}
+
+async function confirmCreateTask() {
+  const name = (document.getElementById('newTaskName')?.value || '').trim();
+  const tpl = document.getElementById('newTaskTpl')?.value || 'laoma-vlog';
+  const notes = (document.getElementById('newTaskNotes')?.value || '').trim();
+  if (!name) return VCApi.toast('请输入任务名称', 'error');
+  try {
+    const bundle = await VCApi.post('/api/projects', {
+      project_name: name,
+      title: name,
+      batch_name: '',
+      template_id: tpl,
+      notes,
+    });
+    closeModal();
+    state.workspace = await VCApi.get('/api/workspace');
+    await selectTask(bundle.project.id, { tab: 'footage' });
+    VCApi.toast(`已创建任务：${bundle.story.title}`, 'ok');
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+function openExportModal() {
+  const b = state.bundle;
+  if (!b) return;
+  const cover = b.cover || {};
+  const beats = b.script?.beats || [];
+  openModal('交付与导出', `
+    <div class="stack-lg">
+      <!-- JianYing -->
+      <div class="row-between" style="padding:12px 14px;background:var(--subtle);border-radius:var(--r-md);">
+        <div>
+          <div style="font-weight:600;">剪映专业版草稿</div>
+          <div class="muted" style="font-size:11.5px;">自动打包本地素材（macOS 沙盒零缺媒）</div>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="doExportJianYing()">${vcIcon('scissors', 12)} 一键导出</button>
+      </div>
+
+      <!-- Cover -->
+      <div class="stack-sm" style="padding:14px;background:var(--subtle);border-radius:var(--r-md);">
+        <div class="row-between">
+          <span style="font-weight:600;">竖版封面（1080×1440）</span>
+          <button class="btn btn-ghost btn-sm" onclick="doExportCover()">${vcIcon('download', 12)} 导出高清封面</button>
+        </div>
+        <input class="input" style="background:var(--surface);" value="${esc(cover.headline || b.story.title)}" placeholder="封面强钩子主标题" oninput="state.bundle.cover.headline=this.value;drawModalCover()" />
+        <select class="select" style="background:var(--surface);" onchange="loadModalCoverFrame(this.value)">
+          <option value="">选择封面底图镜头...</option>
+          ${beats.map((bt, bi) => `<option value="${bi}" ${cover.top_frame === String(bi) ? 'selected' : ''}>#${bi + 1} ${esc((bt.src || '').split('/').pop())}</option>`).join('')}
+        </select>
+        <div style="display:flex;justify-content:center;padding-top:4px;">
+          <canvas id="modalCoverCanvas" width="180" height="240" style="border-radius:8px;border:1px solid var(--border-strong);"></canvas>
+        </div>
+      </div>
+
+      <!-- Quick Re-mux Subtitles -->
+      <div class="row-between" style="padding:12px 14px;background:var(--subtle);border-radius:var(--r-md);">
+        <div>
+          <div style="font-weight:600;">重新识别字幕 / 重烧贴片</div>
+          <div class="muted" style="font-size:11.5px;">当前共 ${(b.captions || []).length} 条字幕 · 跳过底片快速重烧</div>
+        </div>
+        <div class="row">
+          <button class="btn btn-ghost btn-sm" onclick="quickRunAsr()">识别字幕</button>
+          <button class="btn btn-ghost btn-sm" onclick="quickRemux()" ${!b.project.base_mp4_rel ? 'disabled' : ''}>仅重烧合片</button>
+        </div>
+      </div>
+    </div>
+  `);
+  setTimeout(drawModalCover, 20);
+}
+
+async function doExportJianYing() {
+  try {
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/export-jianying`, {});
+    VCApi.toast(`已导出剪映草稿：${res.draft_dir}`, 'ok');
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+function loadModalCoverFrame(biStr) {
+  if (biStr === '') { state.coverImages.top = null; drawModalCover(); return; }
+  const bt = state.bundle.script.beats[parseInt(biStr, 10)];
+  if (!bt) return;
+  state.bundle.cover.top_frame = biStr;
+  const img = new Image();
+  img.onload = () => { state.coverImages.top = img; drawModalCover(); };
+  img.src = `/api/frame?video=${encodeURIComponent(getBeatSrcRel(bt))}&sec=${((Number(bt.in) + Number(bt.out)) / 2).toFixed(2)}&rotate_180=${bt.rotate_180 ? 1 : 0}&grid=0`;
+}
+
+function drawCover(canvas, safezone) {
+  const W = canvas.width, H = canvas.height, s = W / 1080;
+  const ctx = canvas.getContext('2d');
+  const cov = state.bundle.cover || {};
+  ctx.clearRect(0, 0, W, H);
+  if (state.coverImages.top) {
+    const img = state.coverImages.top;
+    const ir = img.width / img.height, dr = W / H;
+    let sx = 0, sy = 0, sw = img.width, sh = img.height;
+    if (ir > dr) { sw = img.height * dr; sx = (img.width - sw) / 2; }
+    else { sh = img.width / dr; sy = (img.height - sh) / 2; }
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#2F2924'); g.addColorStop(1, '#6B3418');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  ctx.fillStyle = 'rgba(20, 16, 13, 0.68)';
+  ctx.beginPath();
+  ctx.roundRect(96 * s, 480 * s, 888 * s, 360 * s, 30 * s);
+  ctx.fill();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${Math.round(62 * s)}px "PingFang SC", sans-serif`;
+  const txt = cov.headline || state.bundle.story.title || '';
+  const maxW = 800 * s, lines = [];
+  let ln = '';
+  for (const ch of txt) {
+    if (ctx.measureText(ln + ch).width > maxW && ln) { lines.push(ln); ln = ch; }
+    else ln += ch;
+  }
+  if (ln) lines.push(ln);
+  lines.slice(0, 3).forEach((l, i) => ctx.fillText(l, W / 2, 620 * s + i * 80 * s));
+  if (safezone) {
+    ctx.strokeStyle = '#10B981'; ctx.lineWidth = Math.max(1.5, 4 * s);
+    ctx.strokeRect(76 * s, 180 * s, 928 * s, 1080 * s);
+  }
+}
+
+function drawModalCover() {
+  const c = document.getElementById('modalCoverCanvas');
+  if (c && state.bundle) drawCover(c, true);
+}
+
+async function doExportCover() {
+  const c1 = document.createElement('canvas'); c1.width = 1080; c1.height = 1440; drawCover(c1, false);
+  const c2 = document.createElement('canvas'); c2.width = 1080; c2.height = 1440; drawCover(c2, true);
+  try {
+    state.bundle = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/cover`, {
+      clean_png_b64: c1.toDataURL('image/png'),
+      safezone_png_b64: c2.toDataURL('image/png'),
+      meta: state.bundle.cover,
+    });
+    VCApi.toast('已导出 1080×1440 高清封面与安全区图', 'ok');
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+async function quickRunAsr() {
+  closeModal();
+  try {
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/captions/transcribe`, {});
+    setBgStatus(true, '正在识别字幕...');
+    VCApi.pollTask(
+      res.task.id,
+      t => setBgStatus(true, `${t.step || '识别中'} ${t.progress || 0}%`),
+      async t => { setBgStatus(false, '后台空闲'); VCApi.toast(`已识别 ${t.result?.count || 0} 条字幕`, 'ok'); await syncWorkspace(false); },
+      t => { setBgStatus(false, '后台空闲'); VCApi.toast(t.error || '识别失败', 'error'); }
+    );
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+async function quickRemux() {
+  closeModal();
+  try {
+    const res = await VCApi.post(`/api/projects/${encodeURIComponent(state.projectId)}/mux`, {});
+    setBgStatus(true, '正在重烧合片...');
+    VCApi.pollTask(
+      res.task.id,
+      t => setBgStatus(true, `${t.step || '合片中'} ${t.progress || 0}%`),
+      async () => { setBgStatus(false, '后台空闲'); VCApi.toast('已完成重烧合片', 'ok'); await syncWorkspace(false); switchTab('review'); },
+      t => { setBgStatus(false, '后台空闲'); VCApi.toast(t.error || '合片失败', 'error'); }
+    );
+  } catch (err) {
+    VCApi.toast(err.message, 'error');
+  }
+}
+
+async function openTasksModal() {
+  const tasks = await VCApi.get('/api/tasks').catch(() => []);
+  openModal('后台任务进度', tasks.length === 0
+    ? '<div class="muted" style="text-align:center;padding:24px;">暂无后台任务</div>'
+    : tasks.map(t => `
+      <div style="padding:12px;background:var(--subtle);border-radius:var(--r-md);" class="stack-sm">
+        <div class="row-between">
+          <span style="font-weight:600;">${esc(t.name)}</span>
+          <span class="mono muted" style="font-size:11px;">${esc(t.status)} · ${t.progress || 0}%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${t.progress || 0}%"></div></div>
+        <div class="mono dim" style="font-size:11px;max-height:80px;overflow-y:auto;">${(t.logs || []).slice(-3).map(esc).join('<br>')}</div>
+      </div>
+    `).join(''));
+}
+
+function openModal(title, html) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = html;
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+  document.getElementById('appModal').classList.remove('hidden');
 }
 
 function openVideoModal(title, relPath) {
-  document.getElementById('modalTitle').textContent = title;
-  document.getElementById('modalBody').innerHTML = `
-    <video class="preview-player" controls autoplay src="/api/media?path=${encodeURIComponent(relPath)}"></video>
-    <div class="mono muted" style="font-size:11px;">文件：${esc(relPath)}</div>
-  `;
-  document.getElementById('modalBackdrop').classList.remove('hidden');
-  document.getElementById('previewModal').classList.remove('hidden');
+  openModal(title, `<video class="modal-video" controls autoplay src="/api/media?path=${encodeURIComponent(relPath)}"></video>`);
+}
+
+function openImageModal(title, relPath) {
+  openModal(title, `<img src="/api/media?path=${encodeURIComponent(relPath)}" alt="${esc(title)}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:8px;background:#141210;" />`);
 }
 
 function closeModal() {
   document.getElementById('modalBackdrop').classList.add('hidden');
-  document.getElementById('previewModal').classList.add('hidden');
+  document.getElementById('appModal').classList.add('hidden');
   document.getElementById('modalBody').innerHTML = '';
 }
 

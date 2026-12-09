@@ -3,89 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VlogCraft Studio · 暖白编辑室工作台</title>
+  <title>VlogCraft · 极简 Vlog 进度与审片台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Left Fixed 240px Pipeline Navigation -->
-    <aside class="sidebar">
-      <div class="sidebar-top">
-        <div class="brand-row">
-          <div class="brand-mark">VC</div>
-          <div>
-            <div class="brand-title">VlogCraft Studio</div>
-            <div class="brand-sub">暖白编辑室 · 自动化工作台</div>
-          </div>
+  <div class="shell">
+    <!-- Left Minimal Task Rail -->
+    <aside class="rail">
+      <div class="rail-head">
+        <div class="brand">
+          <span class="brand-badge">VC</span>
+          <span class="brand-name">VlogCraft</span>
         </div>
-
-        <div class="stack-sm">
-          <label class="field-label" style="margin-bottom:0;">当前制作项目</label>
-          <select id="projectSelect" class="select input-white" onchange="onSelectProject(this.value)"></select>
-          <div id="projectBindingInfo" class="muted mono" style="font-size:11px;padding:0 2px;"></div>
-          <label id="archivedToggleWrap" class="row-gap dim hidden" style="font-size:11px;cursor:pointer;padding:0 2px;">
-            <input type="checkbox" id="chkShowArchived" onchange="onToggleArchived(this.checked)" />
-            <span id="archivedToggleLabel">显示历史分段草稿</span>
-          </label>
-          <button id="btnNewBatch" class="btn btn-primary btn-full" onclick="openImportWizard()">
-            新建批次 / 导入素材
-          </button>
-        </div>
-
-        <div class="divider"></div>
-
-        <div>
-          <div class="field-label" style="padding:0 4px;">五步极简制作流程</div>
-          <nav id="verticalNav" class="stack-sm" style="gap:4px;"></nav>
-        </div>
+        <button id="btnNewTask" class="btn-new" onclick="openNewTaskModal()">新建任务</button>
       </div>
 
-      <div class="sidebar-bottom">
-        <button class="nav-item" onclick="toggleDrawer('templates')">
-          <span id="icoSliders"></span>
-          <span style="flex:1;font-size:12px;font-weight:500;">风格模板库</span>
-          <span id="tplBadge" class="mono dim" style="font-size:11px;">laoma</span>
-        </button>
-        <button class="nav-item" onclick="toggleDrawer('tasks')">
-          <span id="icoTerminal"></span>
-          <span style="flex:1;font-size:12px;font-weight:500;">任务日志队列</span>
-          <span id="taskStatusPill" class="tag tag-ok mono">就绪</span>
+      <div id="taskList" class="task-list"></div>
+
+      <div class="rail-foot">
+        <button id="archivedBtn" class="rail-link hidden" onclick="toggleArchivedList()"></button>
+        <button id="bgTaskBtn" class="rail-link" onclick="openTasksModal()">
+          <span id="bgTaskDot" class="status-dot"></span>
+          <span id="bgTaskLabel">后台空闲</span>
         </button>
       </div>
     </aside>
 
-    <!-- Right Main Workspace -->
-    <div class="main-col">
-      <header id="pageHeader" class="page-header"></header>
-      <main id="stageContainer" class="stage-container"></main>
-      <footer class="app-footer">
-        <div>自动护栏已开启：HDR 防过曝还原 · C4 鲜活调色 · 平滑包络混音 · 12 字安全区圆体字幕</div>
-        <div class="mono">VlogCraft 本地工作台</div>
-      </footer>
+    <!-- Main Focused Workspace -->
+    <div class="workspace">
+      <header id="topBar" class="topbar"></header>
+      <main id="stageView" class="stage-view"></main>
     </div>
   </div>
 
-  <!-- Side Drawer -->
-  <div id="drawerBackdrop" class="backdrop hidden" onclick="closeDrawer()"></div>
-  <aside id="sideDrawer" class="drawer hidden">
-    <div class="drawer-head">
-      <h3 id="drawerTitle" style="margin:0;font-size:14px;font-weight:600;">面板</h3>
-      <button class="btn btn-secondary btn-sm" onclick="closeDrawer()">关闭</button>
-    </div>
-    <div id="drawerBody" class="drawer-body"></div>
-  </aside>
-
-  <!-- Video Preview Modal -->
+  <!-- Universal Clean Modal -->
   <div id="modalBackdrop" class="backdrop hidden" onclick="closeModal()"></div>
-  <div id="previewModal" class="modal-box hidden">
-    <div class="drawer-head">
-      <h3 id="modalTitle" style="margin:0;font-size:14px;font-weight:600;">样片预览</h3>
-      <button class="btn btn-secondary btn-sm" onclick="closeModal()">关闭</button>
+  <div id="appModal" class="modal hidden">
+    <div class="modal-head">
+      <h3 id="modalTitle" class="modal-title"></h3>
+      <button class="icon-btn" onclick="closeModal()" aria-label="关闭">×</button>
     </div>
-    <div id="modalBody" class="pad-lg stack-md"></div>
+    <div id="modalBody" class="modal-body"></div>
   </div>
 
-  <!-- Toast Notifications -->
+  <!-- Quiet Toast -->
   <div id="toastStack" class="toast-stack"></div>
 
   <script src="/icons.js"></script>

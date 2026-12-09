@@ -1,5 +1,14 @@
 # 更新日志 (CHANGELOG)
 
+## 2026-12-08
+
+### 前端工作台 V2：进度可视化与片段级审片闭环
+- **极简两栏暖白编辑室重构**（左侧纯任务列表 + 顶部 4 步胶囊切换 `1. 素材` → `2. 方案` → `3. 效果与出片` → `4. 审片` + 右上角「刷新」与「交付导出」弹窗），去掉冗余导航与手动保存按钮，选好效果/改完方案自动静默保存，点已出片任务默认直达 Frame.io 式全屏审片台（[index.html](vlogcraft/ui/static/index.html)、[styles.css](vlogcraft/ui/static/styles.css)、[icons.js](vlogcraft/ui/static/icons.js)、[api.js](vlogcraft/ui/static/api.js)、[app.js](vlogcraft/ui/static/app.js)）。
+- **新增空任务创建与视频流式上传/管理**（[studio_service.py](vlogcraft/ui/studio_service.py)、[server.py](vlogcraft/ui/server.py)）：支持无素材目录直接建任务、`POST /api/projects/<id>/upload-materials` 分块流式直传本地视频、工作区文件夹硬链接追加及单条移除，并补齐任务进度看板元数据。
+- **升级动效与调色画廊**：补齐 `c5_clean_beauty` 车内/室内去黄美颜调色档，新增 `GET /api/motion-presets` 暴露 `V1/P1/P2/P3/P4` 套件并自动挂载 `motion_lab` 实拍四风格对比样片；在前端与 [overlay_composer.py](vlogcraft/edit/render/overlay_composer.py) 彻底默认关闭已废弃的右上角倍速胶囊。
+- **一体化出片与片段级审片台**：新增 `POST /api/projects/<id>/produce` 一键串联「底片 → FunASR 字幕 → 透明动效合片 → 归档 `v1/v2` 版本」；新增 `GET /api/projects/<id>/timeline-map` 与 `/api/projects/<id>/reviews*`，实现成片播放器与精确镜头时间轴色块条联动、按 `N` 键自动锁点截帧记意见、点击意见跳播复核及一键复制/导出结构化 Markdown 审稿修改单交给 AI 导演返工。
+- **验收与文档**：扩展 [test_ui_workbench.py](tests/test_ui_workbench.py) 新增 V2 端到端测试（全套 `21/21` 通过），并通过 Puppeteer 真实浏览器 6 步交互与零报错核验；同步更新 [README.md](README.md) 及设计/实施文档（[docs/specs/2026-12-08-workbench-v2-design.md](docs/specs/2026-12-08-workbench-v2-design.md)、[docs/plans/2026-12-08-workbench-v2.md](docs/plans/2026-12-08-workbench-v2.md)）。
+
 ## 2026-12-02
 
 ### 规范同步与隐私防护

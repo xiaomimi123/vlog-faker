@@ -318,11 +318,21 @@ def list_projects(root: Optional[Path | str] = None, include_archived: bool = Fa
 
         title = d.name
         mat_batch = ""
+        notes = ""
+        version_count = 0
+        has_story = bool(files["storyboard"])
+        has_captions = bool(files["captions"] or files["ass"])
         if has_state:
             try:
                 st = json.loads(state_file.read_text(encoding="utf-8"))
                 title = st.get("story", {}).get("title") or title
                 mat_batch = st.get("material_batch") or ""
+                notes = st.get("notes") or ""
+                version_count = len(st.get("versions") or [])
+                if st.get("story", {}).get("synopsis") or st.get("storylines"):
+                    has_story = True
+                if st.get("captions"):
+                    has_captions = True
             except Exception:
                 pass
         if files["script"]:
@@ -332,18 +342,63 @@ def list_projects(root: Optional[Path | str] = None, include_archived: bool = Fa
                     title = sc.get("title") or title
                 if not mat_batch and sc.get("material_dir"):
                     mat_batch = Path(sc["material_dir"]).name
+                if sc.get("beats"):
+                    has_story = True
             except Exception:
                 pass
+
+        reviews = _read_json_safe(d / "review_notes.json", []) or []
+        if not isinstance(reviews, list):
+            reviews = []
+        open_reviews = sum(1 for r in reviews if r.get("status", "open") != "resolved")
+        resolved_reviews = sum(1 for r in reviews if r.get("status") == "resolved")
+        if version_count == 0 and files["final_mp4"]:
+            version_count = 1
+        clip_cnt = batch_counts.get(mat_batch, 0)
+        if clip_cnt == 0 and mat_batch:
+            alt_dir = base / mat_batch
+            if alt_dir.is_dir():
+                clip_cnt = sum(
+                    1 for f in alt_dir.iterdir()
+                    if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+                )
+        if clip_cnt == 0 and files["script"]:
+            try:
+                sc_tmp = json.loads(files["script"].read_text(encoding="utf-8"))
+                clip_cnt = len({str(bt.get("src", "")) for bt in sc_tmp.get("beats", []) if bt.get("src")})
+            except Exception:
+                pass
+        has_output = bool(files["final_mp4"] or files["base_mp4"])
+        stage_done = {
+            "1": True,
+            "2": clip_cnt > 0,
+            "3": has_story,
+            "4": has_state or has_output,
+            "5": bool(files["final_mp4"]),
+            "6": bool(files["final_mp4"]) and open_reviews == 0 and (resolved_reviews > 0 or bool(files["cover_clean"])),
+        }
+        try:
+            updated_ts = int(d.stat().st_mtime)
+        except Exception:
+            updated_ts = 0
 
         projects.append({
             "id": d.name,
             "title": title,
+            "notes": notes,
             "material_batch": mat_batch,
-            "material_clip_count": batch_counts.get(mat_batch, 0),
+            "material_clip_count": clip_cnt,
             "has_script": bool(files["script"]),
+            "has_story": has_story,
             "has_base": bool(files["base_mp4"]),
             "has_final": bool(files["final_mp4"]),
+            "has_captions": has_captions,
             "has_cover": bool(files["cover_clean"]),
+            "version_count": version_count,
+            "open_review_count": open_reviews,
+            "total_review_count": len(reviews),
+            "stage_done": stage_done,
+            "updated_ts": updated_ts,
             "is_archived": is_archived,
             "has_state": has_state,
             "priority": 1 if files["script"] else 0,
@@ -405,6 +460,185 @@ def list_bgms(root: Optional[Path | str] = None) -> List[Dict[str, Any]]:
     return items
 
 
+def get_motion_presets(root: Optional[Path | str] = None) -> Dict[str, Any]:
+    """Return available motion overlay suites, color profiles, and real lab previews if present."""
+    base = get_workspace_root(root)
+    motion_lab = base / "output" / "2026-11-27_motion_lab"
+    spotlight_lab = base / "output" / "2026-11-30_spotlight_lab"
+
+    def _opt_rel(p: Path) -> Optional[str]:
+        return rel_to_root(p, base) if p.is_file() else None
+
+    lab_demos = []
+    demo_specs = [
+        ("intro", "开场透明标题卡", "board_01_intro.jpg", "compare_01_intro_4up.mp4"),
+        ("checkin", "时间地点打卡标", "board_02_checkin.jpg", "compare_02_checkin_4up.mp4"),
+        ("infocard", "道具 / 信息卡片", "board_03_infocard.jpg", "compare_03_infocard_4up.mp4"),
+        ("callout", "高光花字与吐槽", "board_04_callout.jpg", "compare_04_callout_4up.mp4"),
+        ("outro", "片尾引导浮层", "board_05_outro.jpg", "compare_05_outro_4up.mp4"),
+    ]
+    for key, label, img_name, mp4_name in demo_specs:
+        img_rel = _opt_rel(motion_lab / img_name)
+        mp4_rel = _opt_rel(motion_lab / mp4_name)
+        if img_rel or mp4_rel:
+            lab_demos.append({
+                "key": key,
+                "label": label,
+                "board_rel": img_rel,
+                "video_rel": mp4_rel,
+            })
+
+    lab_cmp = base / "output" / "2026-11-24_ruanzong_vlog" / "lab_compare"
+    dec01_dir = base / "output" / "2026-12-01_vlog"
+    spotlight_board = _opt_rel(spotlight_lab / "board_scene1_4styles.jpg")
+    spotlight_video = _opt_rel(spotlight_lab / "compare_scene1_100yi_4up.mp4")
+    color_board = _opt_rel(lab_cmp / "01_color_compare_board.jpg")
+    subtitle_board = _opt_rel(lab_cmp / "02_subtitle_compare_board.jpg")
+    vfx_board = _opt_rel(lab_cmp / "03_vfx_compare_board.jpg")
+    beauty_video = _opt_rel(dec01_dir / "dec01_v3_vs_v4_compare.mp4")
+
+    presets = [
+        {
+            "id": "v1_minimal",
+            "name": "V1 克制实用（推荐默认）",
+            "tag": "日常通用",
+            "desc": "透明悬浮片头 + 左上角章节打卡 + 右侧精简标签 + 顶部 6px 柔和进度线，绝不挡主角。",
+            "accent": "#B85A17",
+            "bg_hint": "#2A2420",
+        },
+        {
+            "id": "p1_handdrawn",
+            "name": "P1 手绘纸感花字",
+            "tag": "轻松生活",
+            "desc": "手写笔触、荧光标记与暖纸胶带质感，适合轻松日常、探店干饭与搞笑吐槽。",
+            "accent": "#D97706",
+            "bg_hint": "#3B2B1E",
+        },
+        {
+            "id": "p2_fluid",
+            "name": "P2 流体轻动效",
+            "tag": "灵动活泼",
+            "desc": "弹性入场与柔和圆角胶囊动效，适合快节奏打卡、出行转场与多点探访。",
+            "accent": "#0284C7",
+            "bg_hint": "#162A3A",
+        },
+        {
+            "id": "p3_glass3d",
+            "name": "P3 3D 磨砂玻璃",
+            "tag": "数码科技",
+            "desc": "高通透磨砂玻璃与轻空间纵深卡片，适合数码开箱、车评、展会与商业探店。",
+            "accent": "#6366F1",
+            "bg_hint": "#1E1F33",
+        },
+        {
+            "id": "p4_cinematic",
+            "name": "P4 光影纪实极简",
+            "tag": "高级质感",
+            "desc": "克制细线排版与电影级微透明留白，适合深度对谈、纪实记录与审美向账号。",
+            "accent": "#78716C",
+            "bg_hint": "#1A1918",
+        },
+    ]
+
+    subtitle_styles = [
+        {
+            "id": "s4_variety",
+            "name": "S4 综艺圆体（默认）",
+            "tag": "日常综艺",
+            "desc": "Yuanti SC 白字暖棕粗描边，单行 <= 12 字，亲切耐看。",
+        },
+        {
+            "id": "k6_bold_pop",
+            "name": "K6 无框三层描边花字",
+            "tag": "金句爆点",
+            "desc": "明黄粗圆体 + 深棕外描边，情绪反差与金句瞬间更有冲击力。",
+        },
+        {
+            "id": "s3_frosted_gold",
+            "name": "S3 磨砂黑胶囊香槟金",
+            "tag": "高级质感",
+            "desc": "半透明磨砂暗底配香槟金重点字，适合探店、车评与干货分享。",
+        },
+        {
+            "id": "default",
+            "name": "冬青黑体极简",
+            "tag": "纪实清爽",
+            "desc": "Hiragino Sans GB 干净细黑描边，适合偏纪录片或沉稳口播。",
+        },
+    ]
+
+    color_profiles = [
+        {"id": "c4_vivid", "name": "C4 鲜活通透（默认）", "swatch": "#D97706", "desc": "sat 1.22 · 户外/探店/美食通透立体，自动 HDR 防过曝"},
+        {"id": "vlog_warm", "name": "Vlog 暖调基础", "swatch": "#E59866", "desc": "sat 1.12 · 温和自然的日常记录色调"},
+        {"id": "appetite_pop", "name": "食欲鲜亮", "swatch": "#EA580C", "desc": "sat 1.24 · 突出菜品光泽与暖色质感"},
+        {"id": "fuji_film", "name": "富士胶片微暖", "swatch": "#0D9488", "desc": "轻微胶片曲线与暗角，适合扫街氛围"},
+        {"id": "black_gold", "name": "黑金夜景", "swatch": "#334155", "desc": "冷暖高反差，适合夜拍与霓虹灯光"},
+        {"id": "c5_clean_beauty", "name": "C5 清透去黄", "swatch": "#60A5FA", "desc": "8200K 去室内暖黄偏色，肤色干净通透"},
+    ]
+
+    beauty_presets = [
+        {
+            "id": "none",
+            "name": "关闭美颜（原画质感）",
+            "tag": "真实肌理",
+            "desc": "保留相机原生皮肤纹理与锐度，适合户外风景或纪实风格。",
+        },
+        {
+            "id": "c5_clean_beauty",
+            "name": "C5 车内/室内去黄磨皮（推荐）",
+            "tag": "自然清透",
+            "desc": "8200K 白平衡校正暖黄灯 + 保边双边磨皮，去暗沉不假面。",
+        },
+        {
+            "id": "soft_glow",
+            "name": "柔光提亮美颜",
+            "tag": "人像通透",
+            "desc": "温和提亮面部中间调 + 柔滑肤质，适合近景口播与车内自拍。",
+        },
+    ]
+
+    spotlight_presets = [
+        {
+            "id": "none",
+            "name": "关闭特写（常规景别）",
+            "tag": "平稳叙事",
+            "desc": "保持原始拍摄构图与景别，不做高光瞬时推近。",
+        },
+        {
+            "id": "zoom_145",
+            "name": "1.45× 高光锁脸推近",
+            "tag": "综艺反差",
+            "desc": "情绪爆发、金句吐槽瞬间 1.45× 锁定人脸推近 + 轻重音音效。",
+        },
+        {
+            "id": "vignette_focus",
+            "name": "聚光灯暗角人物特写",
+            "tag": "戏剧聚焦",
+            "desc": "1.28× 推近同时四周柔和压暗，瞬间把视线聚到主角表情。",
+        },
+    ]
+
+    return {
+        "motion_presets": presets,
+        "subtitle_styles": subtitle_styles,
+        "color_profiles": color_profiles,
+        "beauty_presets": beauty_presets,
+        "spotlight_presets": spotlight_presets,
+        "lab_demos": lab_demos,
+        "compare_assets": {
+            "color": {"board_rel": color_board, "video_rel": None},
+            "subtitle": {"board_rel": subtitle_board, "video_rel": None},
+            "beauty": {"board_rel": None, "video_rel": beauty_video},
+            "spotlight": {"board_rel": spotlight_board, "video_rel": spotlight_video},
+            "motion": {"board_rel": vfx_board or (lab_demos[0]["board_rel"] if lab_demos else None), "video_rel": lab_demos[0]["video_rel"] if lab_demos else None},
+        },
+        "spotlight_demo": {
+            "board_rel": spotlight_board,
+            "video_rel": spotlight_video,
+        } if (spotlight_board or spotlight_video) else None,
+    }
+
+
 def get_workspace_overview(root: Optional[Path | str] = None) -> Dict[str, Any]:
     base = get_workspace_root(root)
     tpls = list_templates(str(base / "library" / "templates"))
@@ -426,6 +660,7 @@ def get_workspace_overview(root: Optional[Path | str] = None) -> Dict[str, Any]:
         enriched_tpls.append(item)
 
     all_projects = list_projects(base, include_archived=True)
+    presets_pack = get_motion_presets(base)
     return {
         "workspace_root": str(base),
         "source_dirs": list_source_dirs(base),
@@ -434,13 +669,14 @@ def get_workspace_overview(root: Optional[Path | str] = None) -> Dict[str, Any]:
         "archived_projects": [p for p in all_projects if p["is_archived"]],
         "templates": enriched_tpls,
         "bgms": list_bgms(base),
-        "color_profiles": [
-            {"id": "c4_vivid", "name": "C4 鲜活通透（默认）", "desc": "sat 1.22 · con 1.08 · 美食与人像通透立体"},
-            {"id": "vlog_warm", "name": "Vlog 暖调基础", "desc": "sat 1.12 · 柔和日常记录"},
-            {"id": "appetite_pop", "name": "食欲鲜亮", "desc": "sat 1.24 · 突出菜品与暖色质感"},
-            {"id": "fuji_film", "name": "富士胶片微暖", "desc": "轻微曲线对比与胶片色调，适合扫街探店"},
-            {"id": "black_gold", "name": "黑金夜景", "desc": "冷暖高反差，适合夜拍与灯光场景"},
-        ],
+        "color_profiles": presets_pack["color_profiles"],
+        "beauty_presets": presets_pack["beauty_presets"],
+        "spotlight_presets": presets_pack["spotlight_presets"],
+        "motion_presets": presets_pack["motion_presets"],
+        "subtitle_styles": presets_pack["subtitle_styles"],
+        "lab_demos": presets_pack["lab_demos"],
+        "compare_assets": presets_pack["compare_assets"],
+        "spotlight_demo": presets_pack["spotlight_demo"],
     }
 
 
@@ -1446,27 +1682,29 @@ def split_storyline_to_project(
 def create_project(
     root: Optional[Path | str],
     project_name: str,
-    batch_name: str,
+    batch_name: str = "",
     template_id: str = "laoma-vlog",
     title: str = "",
+    notes: str = "",
 ) -> Dict[str, Any]:
     base = get_workspace_root(root)
     clean_id = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff]", "_", project_name.strip())
     if not clean_id:
-        raise ValueError("项目名称不能为空")
+        raise ValueError("任务名称不能为空")
+    clean_batch = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff]", "_", (batch_name or "").strip()) or clean_id
     proj_dir = safe_resolve(f"output/{clean_id}", base)
     proj_dir.mkdir(parents=True, exist_ok=True)
 
-    mat_dir = safe_resolve(f"library/materials/{batch_name}", base)
+    mat_dir = safe_resolve(f"library/materials/{clean_batch}", base)
     if not mat_dir.is_dir():
         mat_dir.mkdir(parents=True, exist_ok=True)
 
-    proj_title = title.strip() or f"{clean_id} 日常 Vlog"
+    proj_title = title.strip() or project_name.strip() or f"{clean_id} 日常 Vlog"
     script_path = proj_dir / f"{clean_id}_script.json"
     if not script_path.is_file():
         script_data = {
             "title": proj_title,
-            "material_dir": f"library/materials/{batch_name}",
+            "material_dir": f"library/materials/{clean_batch}",
             "beats": [],
         }
         script_path.write_text(json.dumps(script_data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1475,7 +1713,8 @@ def create_project(
     if not state_file.is_file():
         state = {
             "template_id": template_id,
-            "material_batch": batch_name,
+            "material_batch": clean_batch,
+            "notes": notes.strip(),
             "story": {
                 "title": proj_title,
                 "hook": "",
@@ -1489,22 +1728,27 @@ def create_project(
             },
             "visual": {
                 "color_profile": "c4_vivid",
+                "beauty_mode": "none",
+                "spotlight_mode": "zoom_145",
+                "motion_preset": "v1_minimal",
+                "subtitle_style": "s4_variety",
                 "overlays": {
                     "intro": True,
                     "checkin": True,
-                    "speed": True,
+                    "speed": False,
                     "itemTag": True,
                     "sticker": True,
                     "progress": True,
                     "outro": True,
                 },
                 "intro_title": proj_title,
-                "intro_subtitle": "VLOG",
+                "intro_subtitle": "DAILY VLOG",
                 "outro_text": "今日记录完成 · 下期见",
             },
             "captions": [],
             "corrections": DEFAULT_CORRECTIONS,
             "sfx": DEFAULT_SFX,
+            "versions": [],
             "cover": {
                 "headline": proj_title,
                 "kicker": "DAILY VLOG",
@@ -1527,11 +1771,17 @@ def create_project(
         }
         state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Auto-generate full story synopsis & multi-act structure from the whole batch
-    try:
-        return generate_story_outline_for_project(base, clean_id, overwrite_script=True)
-    except Exception:
-        return load_project_bundle(base, clean_id)
+    # Auto-generate full story synopsis & multi-act structure if materials already exist
+    has_clips = any(
+        f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+        for f in mat_dir.iterdir()
+    )
+    if has_clips:
+        try:
+            return generate_story_outline_for_project(base, clean_id, overwrite_script=True)
+        except Exception:
+            pass
+    return load_project_bundle(base, clean_id)
 
 
 def _save_state_patch(proj_dir: Path, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -1616,12 +1866,23 @@ def load_project_bundle(root: Optional[Path | str], project_id: str) -> Dict[str
 
     # Visual section
     st_vis = state.get("visual", {})
+    raw_ov = dict(st_vis.get("overlays") or {})
+    norm_ov = {
+        "intro": bool(raw_ov.get("intro", True)),
+        "checkin": bool(raw_ov.get("checkin", True)),
+        "speed": False,
+        "itemTag": bool(raw_ov.get("itemTag", True)),
+        "sticker": bool(raw_ov.get("sticker", True)),
+        "progress": bool(raw_ov.get("progress", True)),
+        "outro": bool(raw_ov.get("outro", True)),
+    }
     visual = {
         "color_profile": st_vis.get("color_profile") or timeline.get("color_profile") or "c4_vivid",
-        "overlays": st_vis.get("overlays") or {
-            "intro": True, "checkin": True, "speed": True,
-            "itemTag": True, "sticker": True, "progress": True, "outro": True,
-        },
+        "beauty_mode": st_vis.get("beauty_mode") or "none",
+        "spotlight_mode": st_vis.get("spotlight_mode") or "zoom_145",
+        "motion_preset": st_vis.get("motion_preset") or "v1_minimal",
+        "subtitle_style": st_vis.get("subtitle_style") or "s4_variety",
+        "overlays": norm_ov,
         "intro_title": st_vis.get("intro_title") or story["title"],
         "intro_subtitle": st_vis.get("intro_subtitle", "DAILY VLOG"),
         "outro_text": st_vis.get("outro_text", "今日记录完成 · 下期见"),
@@ -1694,11 +1955,67 @@ def load_project_bundle(root: Optional[Path | str], project_id: str) -> Dict[str
         rendered_sl_id is None or cur_sl_id is None or rendered_sl_id == cur_sl_id
     )
 
+    reviews = _read_json_safe(proj_dir / "review_notes.json", []) or []
+    if not isinstance(reviews, list):
+        reviews = []
+    open_reviews = sum(1 for r in reviews if r.get("status", "open") != "resolved")
+    resolved_reviews = sum(1 for r in reviews if r.get("status") == "resolved")
+
+    # Output versions list (keep valid existing files + fallback to current final/base)
+    versions = []
+    seen_ver_paths = set()
+    for v in (state.get("versions") or []):
+        rel = v.get("rel_path")
+        if rel and (base / rel).is_file() and rel not in seen_ver_paths:
+            seen_ver_paths.add(rel)
+            versions.append(v)
+    if files["final_mp4"]:
+        f_rel = rel_to_root(files["final_mp4"], base)
+        if f_rel not in seen_ver_paths:
+            versions.insert(0, {
+                "id": f"v{len(versions) + 1}",
+                "label": "最新成片",
+                "rel_path": f_rel,
+                "kind": "final",
+                "duration": round(est_dur, 2),
+                "created_at": datetime.fromtimestamp(files["final_mp4"].stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+            })
+            seen_ver_paths.add(f_rel)
+    if files["base_mp4"]:
+        b_rel = rel_to_root(files["base_mp4"], base)
+        if b_rel not in seen_ver_paths:
+            versions.append({
+                "id": "base",
+                "label": "纯净调色底片",
+                "rel_path": b_rel,
+                "kind": "base",
+                "duration": round(float(render_meta.get("duration") or est_dur), 2),
+                "created_at": datetime.fromtimestamp(files["base_mp4"].stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+            })
+
+    clip_count_now = batch_total_count
+    if clip_count_now == 0 and mat_batch and (base / "library" / "materials" / mat_batch).is_dir():
+        clip_count_now = sum(
+            1 for f in (base / "library" / "materials" / mat_batch).iterdir()
+            if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+        )
+
+    stage_done = {
+        "1": True,
+        "2": clip_count_now > 0,
+        "3": bool(story["synopsis"] or story["ledger"] or enabled_beats),
+        "4": bool(state.get("visual") or files["base_mp4"] or files["final_mp4"]),
+        "5": bool(files["final_mp4"]),
+        "6": bool(files["final_mp4"]) and open_reviews == 0 and (resolved_reviews > 0 or bool(cover["exported_clean"])),
+    }
+
     return {
         "project": {
             "id": project_id,
+            "notes": state.get("notes", ""),
             "template_id": state.get("template_id", "laoma-vlog"),
             "material_batch": mat_batch,
+            "material_clip_count": clip_count_now,
             "script_rel": rel_to_root(files["script"], base) if files["script"] else None,
             "timeline_rel": rel_to_root(files["timeline"], base) if files["timeline"] else None,
             "base_mp4_rel": rel_to_root(files["base_mp4"], base) if files["base_mp4"] else None,
@@ -1708,6 +2025,7 @@ def load_project_bundle(root: Optional[Path | str], project_id: str) -> Dict[str
             "sample_mp4_rel": rel_to_root(sample_mp4, base) if sample_mp4 else None,
             "ass_rel": rel_to_root(files["ass"], base) if files["ass"] else None,
             "est_duration": round(est_dur, 2),
+            "stage_done": stage_done,
         },
         "story": story,
         "audio": audio,
@@ -1717,6 +2035,13 @@ def load_project_bundle(root: Optional[Path | str], project_id: str) -> Dict[str
         "captions": norm_captions,
         "corrections": state.get("corrections") or DEFAULT_CORRECTIONS,
         "sfx": state.get("sfx") or DEFAULT_SFX,
+        "versions": versions,
+        "reviews": reviews,
+        "reviews_summary": {
+            "total": len(reviews),
+            "open": open_reviews,
+            "resolved": resolved_reviews,
+        },
         "cover": cover,
         "qa": qa,
     }
@@ -1853,15 +2178,27 @@ def save_project_script(root: Optional[Path | str], project_id: str, script_data
 def save_visual_config(root: Optional[Path | str], project_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     base = get_workspace_root(root)
     proj_dir = safe_resolve(f"output/{project_id}", base)
+    raw_ov = dict(payload.get("overlays", {}) or {})
+    raw_ov["speed"] = False
     vis_patch = {
         "color_profile": payload.get("color_profile", "c4_vivid"),
-        "overlays": payload.get("overlays", {}),
+        "beauty_mode": payload.get("beauty_mode", "none"),
+        "spotlight_mode": payload.get("spotlight_mode", "zoom_145"),
+        "motion_preset": payload.get("motion_preset", "v1_minimal"),
+        "subtitle_style": payload.get("subtitle_style", "s4_variety"),
+        "overlays": raw_ov,
         "intro_title": payload.get("intro_title", ""),
         "intro_subtitle": payload.get("intro_subtitle", ""),
         "outro_text": payload.get("outro_text", ""),
     }
     if vis_patch["color_profile"] not in COLOR_PROFILES:
         vis_patch["color_profile"] = "c4_vivid"
+    if vis_patch["beauty_mode"] not in ("none", "c5_clean_beauty", "soft_glow"):
+        vis_patch["beauty_mode"] = "none"
+    if vis_patch["spotlight_mode"] not in ("none", "zoom_145", "vignette_focus"):
+        vis_patch["spotlight_mode"] = "zoom_145"
+    if vis_patch["subtitle_style"] not in ("s4_variety", "k6_bold_pop", "s3_frosted_gold", "default"):
+        vis_patch["subtitle_style"] = "s4_variety"
     _save_state_patch(proj_dir, {"visual": vis_patch})
     return load_project_bundle(base, project_id)
 
@@ -1884,7 +2221,10 @@ def save_captions(
 
     files = _find_project_files(proj_dir)
     ass_path = files["ass"] or (proj_dir / f"{project_id}.ass")
-    generate_ass_subtitles(captions, ass_path, 1080, 1920, style_preset="s4_variety")
+    st_cur = _read_json_safe(proj_dir / "workbench_state.json", {}) or {}
+    sub_style = st_cur.get("visual", {}).get("subtitle_style", "s4_variety")
+    ass_preset = "default" if sub_style == "default" else "s4_variety"
+    generate_ass_subtitles(captions, ass_path, 1080, 1920, style_preset=ass_preset)
 
     if files["timeline"] and files["timeline"].is_file():
         tl = _read_json_safe(files["timeline"], {}) or {}
@@ -2100,6 +2440,75 @@ def get_or_create_grid_frame(
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0 or not out_jpg.is_file():
         raise RuntimeError(f"抽帧失败: {res.stderr}")
+    return out_jpg
+
+
+BEAUTY_FILTERS: Dict[str, str] = {
+    "c5_clean_beauty": COLOR_PROFILES["c5_clean_beauty"],
+    "soft_glow": (
+        "colortemperature=temperature=7200:mix=0.45:pl=1.0,"
+        "curves=m='0/0 0.25/0.29 0.55/0.62 0.88/0.92 1/1',"
+        "bilateral=sigmaS=6.5:sigmaR=0.048:planes=1,"
+        "eq=contrast=1.02:brightness=0.02:saturation=1.05:gamma=1.05"
+    ),
+}
+
+SPOTLIGHT_FILTERS: Dict[str, str] = {
+    "zoom_145": "crop=iw/1.45:ih/1.45:(iw-iw/1.45)/2:(ih-ih/1.45)*0.35,scale=540:960",
+    "vignette_focus": "crop=iw/1.28:ih/1.28:(iw-iw/1.28)/2:(ih-ih/1.28)*0.38,scale=540:960,vignette=PI/3.1",
+}
+
+
+def get_or_create_effect_frame(
+    root: Optional[Path | str],
+    video_path: str | Path,
+    sec: float = 0.0,
+    rotate_180: bool = False,
+    color_profile: str = "raw",
+    beauty_mode: str = "none",
+    spotlight_mode: str = "none",
+) -> Path:
+    """Render & cache a real FFmpeg-processed 540x960 frame for live Before/After effect comparison."""
+    base = get_workspace_root(root)
+    src = safe_resolve(video_path, base)
+    if not src.is_file():
+        raise FileNotFoundError(f"视频文件不存在: {video_path}")
+
+    c_key = color_profile if color_profile in COLOR_PROFILES else "raw"
+    b_key = beauty_mode if beauty_mode in BEAUTY_FILTERS else "none"
+    s_key = spotlight_mode if spotlight_mode in SPOTLIGHT_FILTERS else "none"
+
+    cache_dir = base / "output" / ".frame_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = f"eff_{src.stem}_{round(float(sec), 2):.2f}_r{int(rotate_180)}_c{c_key}_b{b_key}_s{s_key}.jpg"
+    out_jpg = cache_dir / key
+    if out_jpg.is_file() and out_jpg.stat().st_size > 0:
+        return out_jpg
+
+    meta = probe_file(src)
+    filters = ["scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"]
+    if meta.get("is_hdr"):
+        filters.append(HLG_TONEMAP_FILTER)
+    if rotate_180:
+        filters.append("hflip,vflip")
+    if b_key in BEAUTY_FILTERS:
+        filters.append(BEAUTY_FILTERS[b_key])
+    elif c_key in COLOR_PROFILES:
+        filters.append(COLOR_PROFILES[c_key])
+    if s_key in SPOTLIGHT_FILTERS:
+        filters.append(SPOTLIGHT_FILTERS[s_key])
+    else:
+        filters.append("scale=540:960")
+
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{max(0.0, float(sec)):.2f}", "-i", str(src),
+        "-vframes", "1", "-vf", ",".join(filters),
+        "-q:v", "4", str(out_jpg),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not out_jpg.is_file():
+        raise RuntimeError(f"效果对比帧生成失败: {res.stderr}")
     return out_jpg
 
 
@@ -2530,7 +2939,9 @@ def run_mux_final_task(ctx: TaskContext, root: Path, project_id: str) -> Dict[st
         raise FileNotFoundError("尚未根据当前剧本生成底片视频，请先在「03 生成视频与包装」点击生成视频")
 
     ass_path = files["ass"] or (proj_dir / f"{project_id}.ass")
-    generate_ass_subtitles(bundle["captions"], ass_path, 1080, 1920, style_preset="s4_variety")
+    sub_style = bundle.get("visual", {}).get("subtitle_style", "s4_variety")
+    ass_preset = "default" if sub_style == "default" else "s4_variety"
+    generate_ass_subtitles(bundle["captions"], ass_path, 1080, 1920, style_preset=ass_preset)
 
     final_mp4 = proj_dir / f"{project_id}_final.mp4"
     base_meta = probe_file(base_mp4)
@@ -2550,16 +2961,18 @@ def run_mux_final_task(ctx: TaskContext, root: Path, project_id: str) -> Dict[st
     )
 
     out_meta = probe_file(final_mp4)
+    ver_entry = _record_output_version(root, proj_dir, final_mp4, float(out_meta["duration"]), kind="final")
     ctx.update(
         progress=98,
         step="合片完成",
         log=(
             f"生成终版 {final_mp4.name} ({out_meta['duration']:.2f}s，"
-            f"叠加 {mux_res['overlay_count']} 组透明贴片 + {mux_res['sfx_count']} 处音效)"
+            f"叠加 {mux_res['overlay_count']} 组透明贴片 + {mux_res['sfx_count']} 处音效，归档 {ver_entry['id']})"
         ),
     )
     return {
         "final_mp4_rel": rel_to_root(final_mp4, root),
+        "version": ver_entry,
         "duration": round(float(out_meta["duration"]), 2),
         "overlay_count": mux_res["overlay_count"],
         "sfx_count": mux_res["sfx_count"],
@@ -2655,3 +3068,596 @@ def export_project_jianying(
     name = draft_name or f"{project_id}_VlogCraft"
     draft_dir = export_to_jianying_draft(tl_file, draft_name=name)
     return {"draft_dir": str(draft_dir)}
+
+
+# ---------------- V2: VERSIONS, MATERIAL UPLOAD/ATTACH/REMOVE, FULL PRODUCE & REVIEW ----------------
+
+def _record_output_version(
+    root: Path,
+    proj_dir: Path,
+    src_mp4: Path,
+    duration: float,
+    kind: str = "final",
+    label: str = "",
+) -> Dict[str, Any]:
+    """Archive a rendered output into proj_dir/versions using zero-copy hardlink when possible."""
+    st = _read_json_safe(proj_dir / "workbench_state.json", {}) or {}
+    versions: List[Dict[str, Any]] = list(st.get("versions") or [])
+    final_nums = []
+    for v in versions:
+        m = re.match(r"^v(\d+)$", str(v.get("id", "")))
+        if m:
+            final_nums.append(int(m.group(1)))
+    next_n = (max(final_nums) + 1) if final_nums else 1
+    ver_id = f"v{next_n}"
+    ver_dir = proj_dir / "versions"
+    ver_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dst = ver_dir / f"{ver_id}_{kind}_{ts_tag}.mp4"
+    try:
+        if dst.exists():
+            dst.unlink()
+        os.link(src_mp4, dst)
+    except OSError:
+        shutil.copy2(src_mp4, dst)
+
+    entry = {
+        "id": ver_id,
+        "label": label or f"{ver_id} 成片",
+        "rel_path": rel_to_root(dst, root),
+        "kind": kind,
+        "duration": round(float(duration), 2),
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    versions.insert(0, entry)
+    _save_state_patch(proj_dir, {"versions": versions[:12]})
+    return entry
+
+
+def _sync_batch_content_index(batch_dir: Path) -> List[Dict[str, Any]]:
+    """Sync content_index.json with actual video files in batch_dir while preserving ASR transcripts."""
+    idx_file = batch_dir / "content_index.json"
+    existing = _read_json_safe(idx_file, []) or []
+    existing_map: Dict[str, Dict[str, Any]] = {}
+    if isinstance(existing, list):
+        for e in existing:
+            if isinstance(e, dict) and e.get("filename"):
+                existing_map[str(e["filename"])] = e
+
+    video_files = sorted(
+        f for f in batch_dir.iterdir()
+        if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+    )
+    synced: List[Dict[str, Any]] = []
+    for i, vf in enumerate(video_files, 1):
+        prev = existing_map.get(vf.name)
+        if prev and float(prev.get("duration", 0)) > 0:
+            item = dict(prev)
+            item["index"] = i
+            item["file"] = str(vf.resolve())
+            synced.append(item)
+            continue
+        try:
+            meta = probe_file(vf)
+            dur = round(float(meta.get("duration", 0.0)), 2)
+            is_hdr = bool(meta.get("is_hdr", False))
+            has_audio = bool(meta.get("has_audio", False))
+        except Exception:
+            dur, is_hdr, has_audio = 0.0, False, True
+        synced.append({
+            "index": i,
+            "file": str(vf.resolve()),
+            "filename": vf.name,
+            "duration": dur,
+            "is_hdr": is_hdr,
+            "has_audio": has_audio,
+            "segment_count": 0,
+            "full_text": "",
+            "segments": [],
+        })
+
+    idx_file.write_text(json.dumps(synced, ensure_ascii=False, indent=2), encoding="utf-8")
+    return synced
+
+
+def upload_material_stream(
+    root: Optional[Path | str],
+    project_id: str,
+    filename: str,
+    stream: Any,
+    content_length: int,
+) -> Dict[str, Any]:
+    """Stream an uploaded local video file directly into the project's material batch directory."""
+    base = get_workspace_root(root)
+    bundle = load_project_bundle(base, project_id)
+    batch_name = bundle["project"]["material_batch"] or project_id
+    batch_dir = safe_resolve(f"library/materials/{batch_name}", base)
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_name = Path(filename or "").name.strip()
+    if not raw_name:
+        raise ValueError("文件名不能为空")
+    ext = Path(raw_name).suffix.lower()
+    if ext not in VIDEO_EXTS:
+        raise ValueError(f"仅支持视频文件 ({', '.join(sorted(VIDEO_EXTS))})，收到：{raw_name}")
+    safe_stem = re.sub(r"[^0-9A-Za-z_\-\u4e00-\u9fff\.]+", "_", Path(raw_name).stem).strip("._") or "clip"
+    clean_name = f"{safe_stem}{ext}"
+    dst = safe_resolve(batch_dir / clean_name, base)
+
+    remaining = max(0, int(content_length))
+    if remaining <= 0:
+        raise ValueError("上传文件内容为空")
+
+    written = 0
+    with open(dst, "wb") as out_f:
+        while remaining > 0:
+            chunk = stream.read(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            out_f.write(chunk)
+            written += len(chunk)
+            remaining -= len(chunk)
+
+    if written == 0:
+        if dst.exists():
+            dst.unlink()
+        raise ValueError("未读取到有效视频字节")
+
+    # Ensure state & script point to this batch
+    proj_dir = safe_resolve(f"output/{project_id}", base)
+    _save_state_patch(proj_dir, {"material_batch": batch_name})
+    synced = _sync_batch_content_index(batch_dir)
+    entry = next((e for e in synced if e["filename"] == clean_name), None)
+    return {
+        "ok": True,
+        "batch": batch_name,
+        "filename": clean_name,
+        "bytes": written,
+        "clip": entry,
+        "total_clips": len(synced),
+    }
+
+
+def attach_source_dir_to_project(
+    root: Optional[Path | str],
+    project_id: str,
+    source_dir: str,
+    hardlink: bool = True,
+) -> Dict[str, Any]:
+    """Attach (hardlink/copy) all video clips from an existing workspace folder into the project's batch."""
+    base = get_workspace_root(root)
+    src_path = safe_resolve(source_dir, base)
+    if not src_path.is_dir():
+        raise FileNotFoundError(f"源素材文件夹不存在：{source_dir}")
+
+    bundle = load_project_bundle(base, project_id)
+    batch_name = bundle["project"]["material_batch"] or project_id
+    batch_dir = safe_resolve(f"library/materials/{batch_name}", base)
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    videos = sorted(
+        f for f in src_path.iterdir()
+        if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+    )
+    if not videos:
+        raise ValueError(f"文件夹 {source_dir} 中未找到视频文件")
+
+    added = 0
+    for vf in videos:
+        dst = batch_dir / vf.name
+        if dst.exists():
+            continue
+        if hardlink:
+            try:
+                os.link(vf, dst)
+            except OSError:
+                shutil.copy2(vf, dst)
+        else:
+            shutil.copy2(vf, dst)
+        added += 1
+
+    # Also copy curated 故事线*.md if present in source dir
+    for md in src_path.glob("故事线*.md"):
+        dst_md = batch_dir / md.name
+        if not dst_md.exists():
+            shutil.copy2(md, dst_md)
+
+    proj_dir = safe_resolve(f"output/{project_id}", base)
+    _save_state_patch(proj_dir, {"material_batch": batch_name})
+    synced = _sync_batch_content_index(batch_dir)
+    _backfill_batch_asr_from_cache(base, batch_name)
+    return {
+        "ok": True,
+        "batch": batch_name,
+        "added": added,
+        "total_clips": len(synced),
+    }
+
+
+def remove_material_from_project(
+    root: Optional[Path | str],
+    project_id: str,
+    filename: str,
+) -> Dict[str, Any]:
+    """Remove a single video clip from the project's material batch directory and refresh index."""
+    base = get_workspace_root(root)
+    bundle = load_project_bundle(base, project_id)
+    batch_name = bundle["project"]["material_batch"]
+    if not batch_name:
+        raise ValueError("当前任务未绑定素材批次")
+    clean_name = Path(filename or "").name
+    if not clean_name:
+        raise ValueError("文件名不能为空")
+    batch_dir = safe_resolve(f"library/materials/{batch_name}", base)
+    target = safe_resolve(batch_dir / clean_name, base)
+    if not target.is_file():
+        raise FileNotFoundError(f"素材不存在：{clean_name}")
+    target.unlink()
+    synced = _sync_batch_content_index(batch_dir)
+    return {
+        "ok": True,
+        "batch": batch_name,
+        "removed": clean_name,
+        "total_clips": len(synced),
+    }
+
+
+class _ScaledTaskContext:
+    """Proxy TaskContext that maps sub-step progress [0..100] into [lo..hi]."""
+
+    def __init__(self, parent: TaskContext, lo: int, hi: int, prefix: str = ""):
+        self._parent = parent
+        self._lo = lo
+        self._hi = hi
+        self._prefix = prefix
+
+    def update(
+        self,
+        progress: Optional[int] = None,
+        step: Optional[str] = None,
+        log: Optional[str] = None,
+    ) -> None:
+        mapped = None
+        if progress is not None:
+            p = max(0, min(100, int(progress)))
+            mapped = int(round(self._lo + (self._hi - self._lo) * (p / 100.0)))
+        step_txt = f"{self._prefix}{step}" if (step and self._prefix) else step
+        self._parent.update(progress=mapped, step=step_txt, log=log)
+
+
+def run_full_produce_task(
+    ctx: TaskContext,
+    root: Path,
+    project_id: str,
+    preview: bool = False,
+    run_asr: bool = True,
+) -> Dict[str, Any]:
+    """One-click full production pipeline: Base Render -> Optional FunASR Captions -> Overlay & Subtitle Mux."""
+    mode_label = "快速预览 (540p)" if preview else "高清终版 (1080p)"
+    ctx.update(progress=5, step="准备出片流水线", log=f"启动一键出片（{mode_label}）...")
+
+    # Stage 1: Base render (5% -> 45%)
+    base_res = run_render_base_task(
+        _ScaledTaskContext(ctx, 5, 45, prefix="[1/3 底片] "),
+        root,
+        project_id,
+        preview=preview,
+    )
+
+    # Stage 2: Captions via FunASR if requested & captions empty (45% -> 68%)
+    bundle_mid = load_project_bundle(root, project_id)
+    caption_count = len(bundle_mid.get("captions") or [])
+    if run_asr and caption_count == 0:
+        ctx.update(progress=48, step="[2/3 字幕] 启动语音识别", log="正在自动识别口播字幕...")
+        try:
+            asr_res = run_funasr_captions_task(
+                _ScaledTaskContext(ctx, 48, 68, prefix="[2/3 字幕] "),
+                root,
+                project_id,
+            )
+            caption_count = int(asr_res.get("count", 0))
+        except Exception as exc:
+            ctx.update(
+                progress=68,
+                step="[2/3 字幕] 跳过识别",
+                log=f"未能自动识别口播（{exc}），将继续合成动效与音画成片...",
+            )
+    else:
+        ctx.update(
+            progress=68,
+            step="[2/3 字幕] 复用已有字幕",
+            log=f"复用已精校字幕 {caption_count} 条，进入合片阶段...",
+        )
+
+    # Stage 3: Final mux with transparent overlays + subtitles + SFX + version archive (68% -> 98%)
+    mux_res = run_mux_final_task(
+        _ScaledTaskContext(ctx, 68, 98, prefix="[3/3 合片] "),
+        root,
+        project_id,
+    )
+
+    return {
+        "base_mp4_rel": base_res["base_mp4_rel"],
+        "final_mp4_rel": mux_res["final_mp4_rel"],
+        "version": mux_res.get("version"),
+        "duration": mux_res["duration"],
+        "caption_count": caption_count,
+        "overlay_count": mux_res["overlay_count"],
+        "sfx_count": mux_res["sfx_count"],
+        "preview": preview,
+    }
+
+
+def get_project_timeline_map(root: Optional[Path | str], project_id: str) -> Dict[str, Any]:
+    """Return exact clip-level timeline segments aligned with rendered video for Review Studio."""
+    base = get_workspace_root(root)
+    bundle = load_project_bundle(base, project_id)
+    beats = [b for b in bundle.get("script", {}).get("beats", []) if not b.get("disabled")]
+    rm = bundle.get("render_meta") or {}
+    clip_starts = rm.get("clip_starts") or []
+    clip_durs = rm.get("clip_durs") or []
+
+    if len(clip_starts) != len(beats) or len(clip_durs) != len(beats):
+        cur = 0.0
+        clip_starts = []
+        clip_durs = []
+        for b in beats:
+            d = round(
+                max(0.2, float(b.get("out", 2.0)) - float(b.get("in", 0.0)))
+                / max(0.25, float(b.get("speed", 1.0))),
+                2,
+            )
+            clip_starts.append(cur)
+            clip_durs.append(d)
+            cur = round(cur + d, 2)
+
+    captions = bundle.get("captions") or []
+    mat_dir = bundle.get("script", {}).get("material_dir") or (
+        f"library/materials/{bundle['project']['material_batch']}" if bundle["project"]["material_batch"] else ""
+    )
+
+    segments: List[Dict[str, Any]] = []
+    for idx, b in enumerate(beats):
+        st = round(float(clip_starts[idx]), 2)
+        du = round(float(clip_durs[idx]), 2)
+        en = round(st + du, 2)
+        src = str(b.get("src", ""))
+        rel_p = src if "/" in src else (f"{mat_dir.rstrip('/')}/{src}" if mat_dir else src)
+        seg_caps = [
+            c["text"] for c in captions
+            if float(c.get("end", 0)) > st and float(c.get("start", 0)) < en and c.get("text")
+        ]
+        segments.append({
+            "idx": idx,
+            "beat_no": idx + 1,
+            "src": Path(src).name if src else f"clip_{idx + 1}",
+            "rel_path": rel_p,
+            "chapter": str(b.get("chapter") or ""),
+            "role": str(b.get("role") or "body"),
+            "note": str(b.get("note") or ""),
+            "in_s": round(float(b.get("in", 0.0)), 2),
+            "out_s": round(float(b.get("out", 0.0)), 2),
+            "speed": round(float(b.get("speed", 1.0)), 2),
+            "keep_audio": bool(b.get("keep_audio", True)),
+            "tl_start": st,
+            "tl_end": en,
+            "tl_dur": du,
+            "caption_preview": " / ".join(seg_caps[:2]),
+        })
+
+    total_dur = round(
+        float(rm.get("duration") or (segments[-1]["tl_end"] if segments else bundle["project"]["est_duration"])),
+        2,
+    )
+    video_rel = bundle["project"].get("final_mp4_rel") or bundle["project"].get("base_mp4_rel")
+    return {
+        "project_id": project_id,
+        "video_rel": video_rel,
+        "duration": total_dur,
+        "versions": bundle.get("versions", []),
+        "segments": segments,
+        "captions": captions,
+    }
+
+
+def _reviews_file(proj_dir: Path) -> Path:
+    return proj_dir / "review_notes.json"
+
+
+def list_review_notes(root: Optional[Path | str], project_id: str) -> List[Dict[str, Any]]:
+    base = get_workspace_root(root)
+    proj_dir = safe_resolve(f"output/{project_id}", base)
+    notes = _read_json_safe(_reviews_file(proj_dir), []) or []
+    return notes if isinstance(notes, list) else []
+
+
+def _save_review_notes_list(proj_dir: Path, notes: List[Dict[str, Any]]) -> None:
+    _reviews_file(proj_dir).write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def add_review_note(root: Optional[Path | str], project_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    base = get_workspace_root(root)
+    proj_dir = safe_resolve(f"output/{project_id}", base)
+    if not proj_dir.is_dir():
+        raise FileNotFoundError(f"项目目录不存在：output/{project_id}")
+
+    comment = str(payload.get("comment") or "").strip()
+    if not comment:
+        raise ValueError("审稿意见内容不能为空")
+
+    note_id = f"rev_{uuid.uuid4().hex[:8]}"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    snapshot_rel = None
+    snap_b64 = payload.get("snapshot_b64")
+    if isinstance(snap_b64, str) and snap_b64.strip():
+        raw_b64 = snap_b64.split(",", 1)[1] if "," in snap_b64 else snap_b64
+        ext = "jpg" if "jpeg" in snap_b64[:40].lower() or "jpg" in snap_b64[:40].lower() else "png"
+        shots_dir = proj_dir / "review_shots"
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        shot_path = shots_dir / f"{note_id}.{ext}"
+        try:
+            shot_path.write_bytes(base64.b64decode(raw_b64))
+            snapshot_rel = rel_to_root(shot_path, base)
+        except Exception:
+            snapshot_rel = None
+
+    scope = "global" if payload.get("scope") == "global" else "clip"
+    note: Dict[str, Any] = {
+        "id": note_id,
+        "created_at": now_str,
+        "updated_at": now_str,
+        "status": "open",
+        "scope": scope,
+        "time_s": round(float(payload.get("time_s", 0.0)), 2) if scope == "clip" else None,
+        "version_id": str(payload.get("version_id") or ""),
+        "beat_idx": payload.get("beat_idx") if scope == "clip" else None,
+        "beat_no": payload.get("beat_no") if scope == "clip" else None,
+        "src": str(payload.get("src") or "") if scope == "clip" else "",
+        "chapter": str(payload.get("chapter") or "") if scope == "clip" else "",
+        "trim_range": str(payload.get("trim_range") or "") if scope == "clip" else "",
+        "caption_text": str(payload.get("caption_text") or "") if scope == "clip" else "",
+        "category": str(payload.get("category") or "剪辑切口"),
+        "comment": comment,
+        "snapshot_rel": snapshot_rel,
+    }
+
+    notes = list_review_notes(base, project_id)
+    notes.insert(0, note)
+    _save_review_notes_list(proj_dir, notes)
+    return {"note": note, "reviews": notes}
+
+
+def update_review_note(
+    root: Optional[Path | str],
+    project_id: str,
+    note_id: str,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    base = get_workspace_root(root)
+    proj_dir = safe_resolve(f"output/{project_id}", base)
+    notes = list_review_notes(base, project_id)
+    target = next((n for n in notes if n.get("id") == note_id), None)
+    if not target:
+        raise FileNotFoundError(f"未找到审稿意见：{note_id}")
+    if "status" in payload and payload["status"] in ("open", "resolved"):
+        target["status"] = payload["status"]
+    if "comment" in payload and str(payload["comment"]).strip():
+        target["comment"] = str(payload["comment"]).strip()
+    if "category" in payload and str(payload["category"]).strip():
+        target["category"] = str(payload["category"]).strip()
+    target["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    _save_review_notes_list(proj_dir, notes)
+    return {"note": target, "reviews": notes}
+
+
+def delete_review_note(root: Optional[Path | str], project_id: str, note_id: str) -> Dict[str, Any]:
+    base = get_workspace_root(root)
+    proj_dir = safe_resolve(f"output/{project_id}", base)
+    notes = list_review_notes(base, project_id)
+    kept = [n for n in notes if n.get("id") != note_id]
+    if len(kept) == len(notes):
+        raise FileNotFoundError(f"未找到审稿意见：{note_id}")
+    _save_review_notes_list(proj_dir, kept)
+    return {"ok": True, "reviews": kept}
+
+
+def export_review_markdown(
+    root: Optional[Path | str],
+    project_id: str,
+    include_resolved: bool = False,
+) -> str:
+    """Generate a structured AI-director handoff Markdown document from review notes."""
+    base = get_workspace_root(root)
+    bundle = load_project_bundle(base, project_id)
+    notes = list_review_notes(base, project_id)
+    picked = notes if include_resolved else [n for n in notes if n.get("status", "open") != "resolved"]
+
+    def _fmt_ts(sec: Optional[float]) -> str:
+        if sec is None:
+            return "整片"
+        s = max(0.0, float(sec))
+        return f"{int(s // 60):02d}:{s % 60:05.2f}"
+
+    lines = [
+        f"# 审稿修改指令 · {bundle['story']['title']} (`{project_id}`)",
+        "",
+        f"- **项目目录**：`output/{project_id}`",
+        f"- **素材批次**：`library/materials/{bundle['project']['material_batch']}`",
+        f"- **剧本文件**：`{bundle['project'].get('script_rel') or f'output/{project_id}/{project_id}_script.json'}`",
+        f"- **当前成片**：`{bundle['project'].get('final_mp4_rel') or bundle['project'].get('base_mp4_rel') or '待生成'}`",
+        f"- **待修改条数**：{len(picked)} 条（共 {len(notes)} 条记录）",
+        "",
+        "请按照以下审稿意见逐条修改剧本 / 切口 / 字幕 / 动效 / 打码，并重新渲染新版成片与剪映草稿：",
+        "",
+    ]
+
+    if not picked:
+        lines.append("（当前暂无待修改的审稿意见）")
+        return "\n".join(lines) + "\n"
+
+    # Sort clip notes chronologically, global notes first
+    global_notes = [n for n in picked if n.get("scope") == "global"]
+    clip_notes = sorted(
+        [n for n in picked if n.get("scope") != "global"],
+        key=lambda x: float(x.get("time_s") or 0.0),
+    )
+
+    if global_notes:
+        lines.append("## 一、整片通用意见")
+        for i, n in enumerate(global_notes, 1):
+            st_lbl = " [已解决]" if n.get("status") == "resolved" else ""
+            lines.append(f"{i}. **[{n.get('category', '通用')}]**{st_lbl} {n.get('comment', '')}")
+        lines.append("")
+
+    if clip_notes:
+        lines.append("## 二、按时间点与片段精修清单")
+        for i, n in enumerate(clip_notes, 1):
+            ts_str = _fmt_ts(n.get("time_s"))
+            beat_str = f"镜头 #{n['beat_no']}" if n.get("beat_no") else "未绑定镜头"
+            src_str = f"`{n['src']}`" if n.get("src") else ""
+            trim_str = f"（原裁剪 {n['trim_range']}）" if n.get("trim_range") else ""
+            ch_str = f" · {n['chapter']}" if n.get("chapter") else ""
+            st_lbl = " [已解决]" if n.get("status") == "resolved" else ""
+            lines.append(f"### {i}. `{ts_str}` · [{n.get('category', '修改')}]{st_lbl} · {beat_str} {src_str}{trim_str}{ch_str}")
+            lines.append(f"- **修改意见**：{n.get('comment', '')}")
+            if n.get("caption_text"):
+                lines.append(f"- **对应字幕**：{n['caption_text']}")
+            if n.get("snapshot_rel"):
+                lines.append(f"- **参考截帧**：`{n['snapshot_rel']}`")
+            lines.append("")
+
+    return "\n".join(lines).strip() + "\n"
+
+
+def build_director_handoff_prompt(
+    root: Optional[Path | str],
+    project_id: str,
+    stage: str = "story",
+) -> str:
+    """Build a ready-to-paste prompt for a local AI Director (Antigravity / Claude / Codex)."""
+    base = get_workspace_root(root)
+    bundle = load_project_bundle(base, project_id)
+    batch = bundle["project"]["material_batch"]
+    notes = bundle["project"].get("notes") or ""
+    if stage == "review":
+        return export_review_markdown(base, project_id, include_resolved=False)
+
+    lines = [
+        f"请担任我的 Vlog AI 导演，按项目 AGENTS.md 规范处理任务 `{project_id}`：",
+        f"- **任务标题**：{bundle['story']['title']}",
+        f"- **素材目录**：`library/materials/{batch}`（共 {bundle['project']['material_clip_count']} 条视频）",
+        f"- **输出目录**：`output/{project_id}`",
+        f"- **目标风格模板**：`{bundle['project']['template_id']}`",
+        f"- **已选效果**：字幕 `{bundle['visual'].get('subtitle_style', 's4_variety')}` / 调色 `{bundle['visual']['color_profile']}` / 美颜 `{bundle['visual'].get('beauty_mode', 'none')}` / 高光特写 `{bundle['visual'].get('spotlight_mode', 'zoom_145')}` / 动效 `{bundle['visual'].get('motion_preset', 'v1_minimal')}`",
+    ]
+    if notes:
+        lines.append(f"- **补充要求**：{notes}")
+    lines.extend([
+        "",
+        "请完成以下步骤：",
+        "1. 检查素材转写与首中尾联系表，找准本批次的核心高光与叙事主线；",
+        "2. 编写完整故事梗概与分镜选片台账（`故事线*.md`）并同步更新 `*_script.json`；",
+        "3. 核查隐私打码、倒拍矫正与原片 EOF 切口完整性，准备好后告诉我，我在前端工作台点「刷新同步」即可预览出片与审片。",
+    ])
+    return "\n".join(lines) + "\n"

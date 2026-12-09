@@ -18,10 +18,13 @@ from vlogcraft.ui.studio_service import (
     _snap_trim_to_speech_bounds,
     create_project,
     generate_story_outline_for_project,
+    get_motion_presets,
     get_or_create_clip_thumb,
     get_or_create_grid_frame,
+    get_project_timeline_map,
     get_workspace_overview,
     load_project_bundle,
+    run_full_produce_task,
     run_mux_final_task,
     run_render_base_task,
     run_sample_chapter_task,
@@ -59,10 +62,20 @@ class _DummyRequest:
         self._wfile.write(data)
 
 
-def _invoke_handler(workspace_root: Path, method: str, target: str, body: dict | None = None, headers: dict | None = None):
+def _invoke_handler(
+    workspace_root: Path,
+    method: str,
+    target: str,
+    body: dict | bytes | None = None,
+    headers: dict | None = None,
+):
     payload = b""
     hdr_lines = [f"{method} {target} HTTP/1.1", "Host: localhost"]
-    if body is not None:
+    if isinstance(body, (bytes, bytearray)):
+        payload = bytes(body)
+        hdr_lines.append("Content-Type: application/octet-stream")
+        hdr_lines.append(f"Content-Length: {len(payload)}")
+    elif body is not None:
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         hdr_lines.append("Content-Type: application/json")
         hdr_lines.append(f"Content-Length: {len(payload)}")
@@ -529,6 +542,210 @@ class TestUIWorkbench(unittest.TestCase):
             pr = probe_file(final_mp4)
             self.assertGreater(mux_res["overlay_count"], 0)
             self.assertLess(abs(pr["video_duration"] - pr["audio_duration"]), 0.5)
+
+    def test_v2_empty_task_upload_attach_remove_and_motion_presets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._build_sandbox_workspace(Path(tmp))
+            # 1. Create empty task without pre-existing material folder
+            code, _, body = _invoke_handler(
+                ws,
+                "POST",
+                "/api/projects",
+                {"project_name": "2026-12-08_empty_task", "title": "十二月探店任务", "notes": "突出美食反差"},
+            )
+            self.assertEqual(code, 200)
+            proj = json.loads(body.decode("utf-8"))
+            self.assertEqual(proj["project"]["id"], "2026-12-08_empty_task")
+            self.assertEqual(proj["project"]["notes"], "突出美食反差")
+            self.assertFalse(proj["project"]["stage_done"]["2"])
+            self.assertFalse(proj["visual"]["overlays"]["speed"])
+            self.assertEqual(proj["visual"]["motion_preset"], "v1_minimal")
+
+            # 2. Generate a valid tiny mp4 and upload via streaming binary route
+            sample_mp4 = ws / "temp_upload.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=sienna:s=540x960:d=1.5:r=30",
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(sample_mp4),
+            ], check=True)
+            mp4_bytes = sample_mp4.read_bytes()
+
+            # Reject unsupported extension
+            code_bad, _, _ = _invoke_handler(
+                ws, "POST", "/api/projects/2026-12-08_empty_task/upload-materials?filename=evil.txt",
+                body=b"hello", headers={"X-Filename": "evil.txt"},
+            )
+            self.assertEqual(code_bad, 400)
+
+            # Accept real video upload (even with traversal prefix, basename is sanitized)
+            code_up, _, body_up = _invoke_handler(
+                ws, "POST", "/api/projects/2026-12-08_empty_task/upload-materials",
+                body=mp4_bytes, headers={"X-Filename": "../../IMG_8801.mp4"},
+            )
+            self.assertEqual(code_up, 200)
+            up_res = json.loads(body_up.decode("utf-8"))
+            self.assertEqual(up_res["filename"], "IMG_8801.mp4")
+            self.assertEqual(up_res["total_clips"], 1)
+
+            # 3. Attach an extra local folder via hardlink
+            extra_dir = ws / "raw_extra_folder"
+            extra_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sample_mp4, extra_dir / "IMG_8802.mp4")
+            code_att, _, body_att = _invoke_handler(
+                ws, "POST", "/api/projects/2026-12-08_empty_task/attach-source-dir",
+                {"source_dir": "raw_extra_folder", "hardlink": True},
+            )
+            self.assertEqual(code_att, 200)
+            att_res = json.loads(body_att.decode("utf-8"))
+            self.assertEqual(att_res["added"], 1)
+            self.assertEqual(att_res["total_clips"], 2)
+
+            # 4. Remove single material clip
+            code_rm, _, body_rm = _invoke_handler(
+                ws, "POST", "/api/projects/2026-12-08_empty_task/remove-material",
+                {"filename": "IMG_8802.mp4"},
+            )
+            self.assertEqual(code_rm, 200)
+            rm_res = json.loads(body_rm.decode("utf-8"))
+            self.assertEqual(rm_res["total_clips"], 1)
+
+            # 5. Verify motion presets, 5 effect categories & real FFmpeg /api/effect-frame
+            code_mp, _, body_mp = _invoke_handler(ws, "GET", "/api/motion-presets")
+            self.assertEqual(code_mp, 200)
+            mp_data = json.loads(body_mp.decode("utf-8"))
+            color_ids = {c["id"] for c in mp_data["color_profiles"]}
+            self.assertIn("c4_vivid", color_ids)
+            self.assertIn("c5_clean_beauty", color_ids)
+            self.assertGreaterEqual(len(mp_data["motion_presets"]), 5)
+            self.assertGreaterEqual(len(mp_data["subtitle_styles"]), 4)
+            self.assertGreaterEqual(len(mp_data["beauty_presets"]), 3)
+            self.assertGreaterEqual(len(mp_data["spotlight_presets"]), 3)
+
+            # Real FFmpeg before/after effect-frame generation
+            code_ef1, _, jpg_raw = _invoke_handler(
+                ws, "GET", "/api/effect-frame?video=library/materials/2026-12-08_empty_task/IMG_8801.mp4&sec=0.5&color=raw"
+            )
+            code_ef2, _, jpg_bg = _invoke_handler(
+                ws, "GET", "/api/effect-frame?video=library/materials/2026-12-08_empty_task/IMG_8801.mp4&sec=0.5&color=black_gold&spotlight=zoom_145"
+            )
+            self.assertEqual(code_ef1, 200)
+            self.assertEqual(code_ef2, 200)
+            self.assertGreater(len(jpg_raw), 1000)
+            self.assertGreater(len(jpg_bg), 1000)
+            self.assertNotEqual(jpg_raw, jpg_bg)
+
+            sched = build_overlay_schedule(proj, {"canvas": {"fps": 30}}, {"clip_starts": [0.0], "clip_durs": [3.0]}, 10.0, ws)
+            self.assertNotIn("speed", {j["type"] for j in sched["jobs"]})
+
+    def test_v2_full_produce_timeline_map_and_review_loop(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        tpl_src = repo_root / "library" / "templates" / "laoma-vlog"
+        if not tpl_src.is_dir():
+            self.skipTest("laoma-vlog template missing")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            shutil.copytree(tpl_src, ws / "library" / "templates" / "laoma-vlog")
+            mat_dir = ws / "library" / "materials" / "prod_batch"
+            mat_dir.mkdir(parents=True, exist_ok=True)
+            (ws / "output").mkdir(parents=True, exist_ok=True)
+
+            idx_seed = []
+            for idx, col in enumerate(("steelblue", "olive"), 1):
+                clip_p = mat_dir / f"clip_{idx:02d}.mp4"
+                subprocess.run([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"color=c={col}:s=540x960:d=2.4:r=30",
+                    "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(clip_p),
+                ], check=True)
+                idx_seed.append({
+                    "index": idx, "file": str(clip_p), "filename": clip_p.name,
+                    "duration": 2.4, "is_hdr": False, "has_audio": True,
+                    "segment_count": 1, "full_text": f"第{idx}段测试口播",
+                    "segments": [{"start": 0.1, "end": 2.0, "text": f"第{idx}段测试口播"}],
+                })
+            (mat_dir / "content_index.json").write_text(json.dumps(idx_seed), encoding="utf-8")
+
+            create_project(ws, "2026-12-08_prod_e2e", "prod_batch", template_id="laoma-vlog")
+            save_captions(ws, "2026-12-08_prod_e2e", [
+                {"start": 0.2, "end": 1.6, "text": "第一段测试口播", "sticker": ""},
+            ])
+
+            tm = TaskManager()
+            tid = tm.submit("一键出片", lambda c: {})["id"]
+            prod_res = run_full_produce_task(TaskContext(tm, tid), ws, "2026-12-08_prod_e2e", preview=True, run_asr=False)
+            self.assertTrue((ws / prod_res["final_mp4_rel"]).is_file())
+            self.assertEqual(prod_res["version"]["id"], "v1")
+
+            # Verify timeline-map alignment
+            code_tm, _, body_tm = _invoke_handler(ws, "GET", "/api/projects/2026-12-08_prod_e2e/timeline-map")
+            self.assertEqual(code_tm, 200)
+            tmap = json.loads(body_tm.decode("utf-8"))
+            self.assertGreaterEqual(len(tmap["segments"]), 2)
+            self.assertGreater(tmap["duration"], 2.0)
+
+            # Verify Review Studio CRUD + snapshot + AI Director Markdown export
+            code_r1, _, body_r1 = _invoke_handler(
+                ws, "POST", "/api/projects/2026-12-08_prod_e2e/reviews",
+                {
+                    "scope": "clip",
+                    "time_s": 1.25,
+                    "beat_idx": 0,
+                    "beat_no": 1,
+                    "src": "clip_01.mp4",
+                    "trim_range": "0.0s-2.4s",
+                    "caption_text": "第一段测试口播",
+                    "category": "剪辑切口",
+                    "comment": "这里尾音稍微有点急，多留 0.5 秒呼吸感",
+                    "snapshot_b64": f"data:image/png;base64,{TINY_PNG_B64}",
+                },
+            )
+            self.assertEqual(code_r1, 200)
+            r1 = json.loads(body_r1.decode("utf-8"))["note"]
+            self.assertTrue((ws / r1["snapshot_rel"]).is_file())
+
+            code_r2, _, _ = _invoke_handler(
+                ws, "POST", "/api/projects/2026-12-08_prod_e2e/reviews",
+                {"scope": "global", "category": "声音BGM", "comment": "整片背景音乐再轻 2dB"},
+            )
+            self.assertEqual(code_r2, 200)
+
+            code_exp, _, body_exp = _invoke_handler(
+                ws, "GET", "/api/projects/2026-12-08_prod_e2e/reviews/export?format=json"
+            )
+            self.assertEqual(code_exp, 200)
+            md = json.loads(body_exp.decode("utf-8"))["markdown"]
+            self.assertIn("00:01.25", md)
+            self.assertIn("clip_01.mp4", md)
+            self.assertIn("整片背景音乐再轻 2dB", md)
+
+            # Resolve r1 -> open export should no longer include r1
+            code_upd, _, _ = _invoke_handler(
+                ws, "POST", f"/api/projects/2026-12-08_prod_e2e/reviews/{r1['id']}/update",
+                {"status": "resolved"},
+            )
+            self.assertEqual(code_upd, 200)
+            _, _, body_exp2 = _invoke_handler(
+                ws, "GET", "/api/projects/2026-12-08_prod_e2e/reviews/export?format=json"
+            )
+            md2 = json.loads(body_exp2.decode("utf-8"))["markdown"]
+            self.assertNotIn("多留 0.5 秒呼吸感", md2)
+            self.assertIn("整片背景音乐再轻 2dB", md2)
+
+            # Delete r1 and verify handoff prompt route
+            code_del, _, body_del = _invoke_handler(
+                ws, "POST", f"/api/projects/2026-12-08_prod_e2e/reviews/{r1['id']}/delete", {}
+            )
+            self.assertEqual(code_del, 200)
+            self.assertEqual(len(json.loads(body_del.decode("utf-8"))["reviews"]), 1)
+
+            code_ho, _, body_ho = _invoke_handler(
+                ws, "GET", "/api/projects/2026-12-08_prod_e2e/handoff?stage=story"
+            )
+            self.assertEqual(code_ho, 200)
+            self.assertIn("2026-12-08_prod_e2e", json.loads(body_ho.decode("utf-8"))["prompt"])
 
 
 if __name__ == "__main__":
