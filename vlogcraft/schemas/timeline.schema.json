@@ -50,6 +50,13 @@
                 }
               },
               "crop": { "type": "string", "default": "center" },
+              "zoom": { "type": "number", "minimum": 1.0 },
+              "zoom_start": { "type": "number", "minimum": 1.0 },
+              "zoom_end": { "type": "number", "minimum": 1.0 },
+              "zoom_ramp_s": { "type": "number", "minimum": 0.02 },
+              "crop_x": { "type": "number", "minimum": 0, "maximum": 1 },
+              "crop_y": { "type": "number", "minimum": 0, "maximum": 1 },
+              "audio_gain_db": { "type": "number" },
               "motion": {
                 "type": "object",
                 "properties": {

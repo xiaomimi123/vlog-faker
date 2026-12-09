@@ -44,3 +44,18 @@
 - **现象 / 踩的坑**：`12月1号` 成片 `08s–12s` 处（`IMG_0254.MOV` `2.93s–9.35s`）出现“别人面对你这副样子的时候是多么——”话未说完即被切掉，跳接下一镜头“豆浆也给她点”。
 - **真正原因**：① 原片 `IMG_0254.MOV` 拍摄者在说话未完时提前按下停止键，本身是一条半截 NG 尾音；② 切口脚本在校验 `keep_audio: true` 片段边界时豁免了靠近文件末尾（`EOF`）的撞字告警，且初轮自检未全量逐段试听所有对话衔接点。
 - **正确做法 / 避坑规则**：① 禁止豁免 `EOF` 处切口检查，若原片在说话中途停止录制，必须回退到上一完整停顿句截断或改作 `keep_audio: false` 静音空镜；② 交付前必须逐段核查每个 `keep_audio: true` 片段的首尾台词与原声（尤其是首尾 `3s` 切口），确保每一句均语义完整、无半截话或生硬跳剪。
+
+### 2026-12-02 车内暖黄去黄美颜标定、K6 无框花字与 1.45× 动态锁脸推近及帧锁拼接规范
+- **现象 / 踩的坑**：① 车内米黄内饰叠加 `c4_vivid` 暖红偏与 `unsharp` 会让人物肤色偏黄并放大眼下暗沉；② 静态 `1.12×` 全段裁切毫无推近视觉冲击；③ 49 镜多段 `concat -c copy` 累计 AAC 帧填充造成音画漂移 `0.58s`，而动态奇数-偶数缩放会改变 `SAR` 触发 `concat` 滤镜失败。
+- **真正原因**：未校正 `8200K` 白平衡与保边双边磨皮；未在重音发声瞬时做幅度 `≥ 1.40×` 且锁人脸中心 `(crop_x, crop_y)` 的景别跳变；无转场 `concat` 未做流级裁切锁帧及 `setsar=1`。
+- **正确做法 / 避坑规则**：① 室内/车内偏黄人像优先用 `c5_clean_beauty`（`colortemperature=8200:mix=0.75:pl=1.0` + 轻蓝补偿 + `bilateral=sigmaS=5.0:sigmaR=0.038:planes=1`）；② 情绪爆发与破冰瞬间使用 `zoom_start → zoom_end`（`1.40×–1.52×` 锁脸中心 `crop_x/crop_y`）配合无底板 `K6` 三层描边纯花字 + 重音音效；③ `_stitch_group_xfade` 无论是否含转场均统一执行 `setsar=1,trim/atrim` 锁齐单帧边界。
+
+### 2026-12-03 macOS 剪映专业版 11.x 草稿导出 0.0B/00:00 与空轨道根因
+- **现象 / 踩的坑**：通过旧版 `export_to_jianying_draft` 导出的草稿在 macOS 剪映专业版 `11.8` 草稿箱显示黑框 `0.0B | 00:00`，打开后无任何画面、音频或字幕轨道。
+- **真正原因**：① macOS 剪映 11.x 索引 `root_meta_info.json` 读取的是 `draft_info.json` 与 `draft_cover.jpg`，而非旧版 Windows 的 `draft_content.json`；② 原导出器将主视频轨错设为 `"attribute": 1`（隐藏/禁用位掩码，正常态必须为 `0`），且缺失 `version: 360000`、`extra_material_refs`、`draft_materials` 素材箱与 `draft_virtual_store.json`；③ 剪映后台未退出时会内存缓存旧 `root_meta_info.json`，原位覆盖同名旧文件夹退出时会被旧内存写回覆盖。
+- **正确做法 / 避坑规则**：① 统一同时写出兼容 macOS 11.x 的 `draft_info.json`、`draft_info.json.bak`、`draft_content.json`、`draft_cover.jpg`、`draft_meta_info.json`（含 `tm_duration`、`draft_timeline_materials_size_`、`draft_materials`）与 `draft_virtual_store.json`；② 所有可见轨道固定 `attribute=0`，并按时间贪心分轨（`_pack_into_lanes`）确保同轨无重叠，同时传入完整画中画、BGM、配音、音效与字幕轨道；③ 若剪映运行期间曾经见过旧损坏草稿，修复后需让用户 `Cmd + Q` 完全退出剪映再重启（或导出新草稿名如 `*_精修版` 避开内存回写缓存）。
+
+### 2026-12-03 macOS 剪映沙盒权限边界导致工作区媒体报“暂无访问权限 / 媒体缺失”
+- **现象 / 踩的坑**：草稿成功加载出全部轨道和 `02:55` 时长后，时间轴上的 `~/Documents` 源视频、贴片和音频仍全部飘红显示“暂无访问权限”，播放器报错 `Unsupported Media`。
+- **真正原因**：macOS 版剪映专业版启用了 `com.apple.security.app-sandbox`，仅持有 `com.apple.security.assets.movies.read-write`（即 `~/Movies` 目录读写权限），无权直接访问用户 `~/Documents` 下的任意文件夹。
+- **正确做法 / 避坑规则**：`export_to_jianying_draft` 默认启用 `bundle_media=True`（`material_save_mode=1`），使用 APFS `cp -c`（Copy-on-Write 零额外占用克隆，非 APFS 时回退 `shutil.copy2`）将全部视频、透明贴片 `.mov`、配音和音效打包进草稿内部 `Resources/local/`，并将 `draft_info.json` 与 `draft_meta_info.json` 内所有素材路径统一切换到 `Resources/local/`，彻底免除手动“链接媒体”。

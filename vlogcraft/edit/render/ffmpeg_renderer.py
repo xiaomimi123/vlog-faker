@@ -34,6 +34,14 @@ COLOR_PROFILES: Dict[str, str] = {
         "colorbalance=rm=0.035:gm=0.015:bm=-0.018:rh=0.015:gh=0.01:bh=-0.01,"
         "unsharp=5:5:0.45:5:5:0.0"
     ),
+    "c5_clean_beauty": (
+        "colortemperature=temperature=8200:mix=0.75:pl=1.0,"
+        "colorbalance=rs=-0.008:gs=-0.012:bs=0.018:rm=0.008:gm=-0.012:bm=0.025:rh=0.005:gh=-0.008:bh=0.020,"
+        "curves=m='0/0 0.22/0.25 0.55/0.59 0.88/0.90 1/1',"
+        "eq=contrast=1.04:brightness=0.0:saturation=1.06:gamma=1.03,"
+        "bilateral=sigmaS=5.0:sigmaR=0.038:planes=1,"
+        "cas=strength=0.15"
+    ),
 }
 
 def generate_ass_subtitles(
@@ -64,6 +72,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 {default_style}
+Style: ChildHi,Yuanti SC,56,&H0066F0FF,&H000000FF,&H0014233B,&H80000000,1,0,0,0,100,100,2,0,1,4.2,2.2,2,48,48,440,1
 Style: Title,Hiragino Sans GB,62,&H00FFFFFF,&H0000FFFF,&H00101010,&HA0000000,1,0,0,0,100,100,2,0,1,4.5,2.5,5,60,60,360,1
 Style: Chapter,Hiragino Sans GB,50,&H0066E0FF,&H0000FFFF,&H00121212,&H90000000,1,0,0,0,100,100,2,0,1,4.0,2.0,8,50,50,240,1
 
@@ -103,8 +112,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         t_start = format_time(float(c["start"]))
         t_end = format_time(float(c["end"]))
         txt = (c.get("text") or "").replace("\n", "\\N")
+        style_name = "ChildHi" if c.get("style") == "child_hi" else "Default"
         if txt:
-            lines.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{txt}\n")
+            lines.append(f"Dialogue: 0,{t_start},{t_end},{style_name},,0,0,0,,{txt}\n")
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.writelines(lines)
@@ -259,26 +269,50 @@ def _stitch_group_xfade(
         subprocess.run(["cp", str(seg_paths[0]), str(out_file)], check=True)
         return seg_durs[0]
 
-    # Check if any transition in this group actually uses xfade
-    has_any_xfade = any(t[0] is not None and t[1] > 0.05 for t in transitions[1:])
-    if not has_any_xfade:
-        list_f = out_file.with_suffix(".txt")
-        with open(list_f, "w", encoding="utf-8") as f:
-            for sp in seg_paths:
-                f.write(f"file '{sp.resolve()}'\n")
-        res = subprocess.run([
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "concat", "-safe", "0", "-i", str(list_f), "-c", "copy", str(out_file)
-        ], capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"Group concat failed: {res.stderr}")
-        return sum(seg_durs)
-
     fps_int = max(1, int(round(fps)))
     aligned_durs = [
         max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int)
         for d in seg_durs
     ]
+
+    # Check if any transition in this group actually uses xfade
+    has_any_xfade = any(t[0] is not None and t[1] > 0.05 for t in transitions[1:])
+    if not has_any_xfade:
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+        for sp in seg_paths:
+            cmd.extend(["-i", str(sp)])
+        fc = []
+        cat_in = []
+        for i in range(n):
+            d_i = aligned_durs[i]
+            fc.append(f"[{i}:v]fps={fps_int},settb=1/{fps_int},setsar=1,trim=duration={d_i:.6f},setpts=PTS-STARTPTS[v{i}]")
+            cat_in.append(f"[v{i}]")
+            if keep_source_audio:
+                fc.append(
+                    f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"atrim=duration={d_i:.6f},asetpts=PTS-STARTPTS[a{i}]"
+                )
+                cat_in.append(f"[a{i}]")
+        if keep_source_audio:
+            fc.append(f"{''.join(cat_in)}concat=n={n}:v=1:a=1[v_cat][a_cat]")
+            maps = ["-map", "[v_cat]", "-map", "[a_cat]"]
+        else:
+            fc.append(f"{''.join(cat_in)}concat=n={n}:v=1:a=0[v_cat]")
+            maps = ["-map", "[v_cat]"]
+        cmd.extend([
+            "-filter_complex", ";".join(fc), *maps,
+            "-c:v", "libx264",
+            "-preset", "ultrafast" if preview else "veryfast",
+            "-crf", "24" if preview else "19",
+            "-pix_fmt", "yuv420p",
+        ])
+        if keep_source_audio:
+            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
+        cmd.append(str(out_file))
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"Group concat failed: {res.stderr}")
+        return sum(aligned_durs)
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
     for sp in seg_paths:
@@ -288,7 +322,7 @@ def _stitch_group_xfade(
     # Lock both video & audio strictly to identical frame-boundary durations and constant 1/fps timebase
     for i in range(n):
         d_i = aligned_durs[i]
-        fc.append(f"[{i}:v]fps={fps_int},settb=1/{fps_int},trim=duration={d_i:.6f},setpts=PTS-STARTPTS[v{i}]")
+        fc.append(f"[{i}:v]fps={fps_int},settb=1/{fps_int},setsar=1,trim=duration={d_i:.6f},setpts=PTS-STARTPTS[v{i}]")
         if keep_source_audio:
             fc.append(
                 f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,"
@@ -421,11 +455,29 @@ def render_timeline(
             clip_keep_audio = bool(keep_source_audio and clip.get("keep_audio", True) and has_audio)
 
             # 1. Normalize clip PTS so timed filters (motion/mosaic enable) start at t=0,
-            #    then base scale & crop to target canvas.
-            scale_base = (
-                f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-                f"crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2"
+            #    then base scale & crop to target canvas (supporting per-clip zoom & crop_y,
+            #    or post-grading dynamic face-locked zoom_start -> zoom_end).
+            has_dyn_zoom = any(
+                clip.get(k) is not None for k in ("zoom_start", "zoom_end", "crop_x")
             )
+            if has_dyn_zoom:
+                scale_base = (
+                    f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                    f"crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2"
+                )
+            else:
+                zoom = max(1.0, float(clip.get("zoom", 1.0)))
+                crop_y = max(0.0, min(1.0, float(clip.get("crop_y", 0.5))))
+                sw = int(round(target_w * zoom))
+                sh = int(round(target_h * zoom))
+                if sw % 2 == 1:
+                    sw += 1
+                if sh % 2 == 1:
+                    sh += 1
+                scale_base = (
+                    f"scale={sw}:{sh}:force_original_aspect_ratio=increase,"
+                    f"crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})*{crop_y:.3f}"
+                )
             pre_filters = ["setpts=PTS-STARTPTS", scale_base]
 
             # 2. Natural HDR (HLG/PQ) -> SDR BT.709 tonemapping (hable preserves bright highlights without clipping)
@@ -476,6 +528,27 @@ def render_timeline(
             pre_filters.append("setsar=1")
 
             post_filters = []
+            if has_dyn_zoom:
+                z_start = max(1.0, float(clip.get("zoom_start", clip.get("zoom", 1.0))))
+                z_end = max(1.0, float(clip.get("zoom_end", z_start)))
+                ramp_s = max(0.02, float(clip.get("zoom_ramp_s", 0.16)))
+                fx = max(0.0, min(1.0, float(clip.get("crop_x", 0.5))))
+                fy = max(0.0, min(1.0, float(clip.get("crop_y", 0.5))))
+                if abs(z_end - z_start) < 0.005:
+                    z_sw = 2 * int(round(target_w * z_start / 2))
+                    z_sh = 2 * int(round(target_h * z_start / 2))
+                    cx_px = max(0, min(z_sw - target_w, int(round(z_sw * fx - target_w / 2))))
+                    cy_px = max(0, min(z_sh - target_h, int(round(z_sh * fy - target_h / 2))))
+                    post_filters.append(f"scale={z_sw}:{z_sh},crop={target_w}:{target_h}:{cx_px}:{cy_px},setsar=1")
+                else:
+                    ramp_src = max(0.02, ramp_s * speed)
+                    z_expr = f"{z_start:.3f}+({z_end - z_start:.3f})*min(1,t/{ramp_src:.3f})"
+                    post_filters.extend([
+                        f"fps={fps}",
+                        f"scale=w='2*trunc({target_w}*({z_expr})/2)':h='2*trunc({target_h}*({z_expr})/2)':eval=frame",
+                        f"crop={target_w}:{target_h}:x='max(0,min(iw-{target_w},iw*{fx:.3f}-{target_w // 2}))':y='max(0,min(ih-{target_h},ih*{fy:.3f}-{target_h // 2}))'",
+                        "setsar=1",
+                    ])
             if abs(speed - 1.0) > 0.01:
                 post_filters.append(f"setpts=PTS/{speed:.3f}")
             post_filters.append(f"fps={fps}")
@@ -488,11 +561,24 @@ def render_timeline(
                 af_parts = ["asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo"]
                 if abs(speed - 1.0) > 0.01:
                     af_parts.extend(_build_atempo_chain(speed))
+                audio_gain_db = float(clip.get("audio_gain_db", 0.0))
                 if denoise_audio:
+                    if audio_gain_db >= 12.0:
+                        af_parts.extend([
+                            "highpass=f=240",
+                            "lowpass=f=3800",
+                            "afftdn=nf=-20:nr=18:tn=1",
+                        ])
+                    else:
+                        af_parts.extend([
+                            "highpass=f=90",
+                            "lowpass=f=10500",
+                            "afftdn=nf=-22:nr=14:tn=1",
+                        ])
+                if abs(audio_gain_db) > 0.05:
                     af_parts.extend([
-                        "highpass=f=90",
-                        "lowpass=f=10500",
-                        "afftdn=nf=-22:nr=14:tn=1",
+                        f"volume={audio_gain_db:.1f}dB",
+                        "alimiter=limit=0.92",
                     ])
                 af_parts.extend([
                     f"afade=t=in:st=0:d={fade_d:.3f}",
@@ -620,10 +706,10 @@ def render_timeline(
                 _stitch_group_xfade(g_paths, g_durs, g_trans, chunk_out, keep_source_audio, preview, fps=fps)
 
                 has_xf = any(t[0] is not None and t[1] > 0.05 for t in g_trans[1:])
-                eff_durs = (
-                    [max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int) for d in g_durs]
-                    if has_xf else g_durs
-                )
+                eff_durs = [
+                    max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int)
+                    for d in g_durs
+                ]
                 merged_members = list(grp[0]["members"])
                 cur_d = eff_durs[0]
                 for i in range(1, len(grp)):
