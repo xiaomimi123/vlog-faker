@@ -1,0 +1,236 @@
+{
+  "version": "1.0",
+  "updated_at": "2026-12-11",
+  "templates": [
+    {
+      "id": "bc2_top_brand_cards",
+      "code": "BC2-Top",
+      "name": "顶部真标 2.5D 扇形展牌",
+      "category": "product-review / opening",
+      "status": "approved",
+      "approved_at": "2026-12-11",
+      "summary": "开场提到多品牌名称时，按 FunASR 逐字时间戳在人物头顶空白区依次弹簧飞入 2.5D 扇形官方真标卡片，彻底避免遮挡人物面部与手部道具。",
+      "rules": [
+        "必须使用各品牌官方渠道真标 Logo（SVG/PNG）并先抽图目视验真，严禁手绘近似假标",
+        "卡片区必须放置在人物头顶上方干净空白区（720p 下 y=188..396，1080p 下 y=282..594），入场由上方 -95px（1080p -142px）轻落入位，全程与主角头脸/道具零重叠",
+        "依据 FunASR 精确字时间戳触发每张卡飞入，已有卡片随总数动态重算扇形角度与横向间距，禁止添加价格胶囊剧透或倍速胶囊"
+      ],
+      "specs": {
+        "720p": {
+          "canvas": "720x1280",
+          "stage_top_px": 188,
+          "stage_height_px": 208,
+          "card_width_px": 150,
+          "card_height_px": 184,
+          "logo_box_px": "122x102",
+          "fan_spread_px": 124,
+          "arc_y_px": 9,
+          "entry_offset_y_px": -95
+        },
+        "1080p": {
+          "canvas": "1080x1920",
+          "device_scale_factor": 1.5,
+          "stage_top_px": 282,
+          "stage_height_px": 312,
+          "card_width_px": 225,
+          "card_height_px": 276,
+          "logo_box_px": "183x153",
+          "fan_spread_px": 186,
+          "arc_y_px": 13.5,
+          "entry_offset_y_px": -142.5
+        },
+        "motion": {
+          "fps": 30,
+          "spring_in": { "stiffness": 280, "damping": 15 },
+          "spring_respread": { "stiffness": 220, "damping": 18 },
+          "rot_z_deg_step": 6.8,
+          "rot_y_deg_init": -24,
+          "exit_dur_s": 0.34
+        },
+        "sfx": [
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/pop_tag.wav", "volume": 0.30, "trigger": "per_brand_tIn" },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/whoosh_card_fan.wav", "volume": 0.16, "trigger": "first_and_last_card" },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/ding_crisp.wav", "volume": 0.18, "trigger": "summary_highlight" }
+        ]
+      },
+      "brand_logos_dir": "library/brand_logos",
+      "verified_brands": [
+        { "id": "starbucks", "cn": "星巴克", "en": "STARBUCKS", "color": "#00704A", "file": "library/brand_logos/starbucks.png", "bg": "#FFFFFF" },
+        { "id": "luckin", "cn": "瑞幸咖啡", "en": "luckin coffee", "color": "#0022AB", "file": "library/brand_logos/luckin.png", "bg": "#FFFFFF" },
+        { "id": "cotti", "cn": "库迪咖啡", "en": "COTTI COFFEE", "color": "#D8232A", "file": "library/brand_logos/cotti_alt.png", "bg": "#D8232A" },
+        { "id": "goodme", "cn": "古茗", "en": "GOOD me", "color": "#1F8A5B", "file": "library/brand_logos/goodme.png", "bg": "#FFFFFF" }
+      ],
+      "reference_code": "output/2026-12-10_coffee_koubo/test_units/render_tu_v2_overlays.mjs",
+      "verified_sample": "output/2026-12-10_coffee_koubo/test_units/tu1_v2_bc2_top_logos.mp4",
+      "verified_sheet": "output/2026-12-10_coffee_koubo/test_units/tu1_v2_sheet.jpg"
+    },
+    {
+      "id": "cs2_circle_spotlight_review",
+      "code": "CS2",
+      "name": "黑底圆框动态聚光点评",
+      "category": "product-review / speaker-review",
+      "status": "approved",
+      "approved_at": "2026-12-11",
+      "summary": "点评环节每位同事/主角出场时，切换至纯黑背景居中抗锯齿实拍圆框聚光窗，配上方淡黄大号提炼关键词（如「有 果 酸」「记 忆 点」）与下方粗体居中白字字幕，凸显人物点评同时彻底隐去杂乱环境背景。",
+      "rules": [
+        "背景固定为纯黑 #000000，圆框窗口做 1.5px 抗锯齿边缘羽化并叠加轻微前景点亮提透",
+        "裁剪前必须用 100px 网格量准人物头肩中心，若原片首段有摇镜移动须加分段线性 x(t) 追踪裁剪，确保从切入首帧起人物即稳居圆框中央",
+        "切镜瞬间触发三大动态要素：上方淡黄大字弹簧弹出 + 圆框边缘 0.30s 暖黄聚光环脉冲 + 圆内人物 1.00x->1.055x 缓慢微推呼吸感",
+        "下方采用居中粗体无衬线白字字幕（不叠额外花哨胶囊），保持版面高级克制"
+      ],
+      "specs": {
+        "720p": {
+          "canvas": "720x1280",
+          "bg_color": "#000000",
+          "circle_diameter_px": 480,
+          "circle_origin_xy": [120, 340],
+          "circle_center_xy": [360, 580],
+          "headline_top_px": 210,
+          "headline_font_size_px": 112,
+          "headline_letter_spacing_px": 14,
+          "headline_color": "#FFF4B5",
+          "subtitle_top_px": 866,
+          "subtitle_font_size_px": 40,
+          "subtitle_color": "#FFFFFF"
+        },
+        "1080p": {
+          "canvas": "1080x1920",
+          "device_scale_factor": 1.5,
+          "bg_color": "#000000",
+          "circle_diameter_px": 720,
+          "circle_origin_xy": [180, 510],
+          "circle_center_xy": [540, 870],
+          "headline_top_px": 315,
+          "headline_font_size_px": 168,
+          "headline_letter_spacing_px": 21,
+          "headline_color": "#FFF4B5",
+          "subtitle_top_px": 1299,
+          "subtitle_font_size_px": 60,
+          "subtitle_color": "#FFFFFF"
+        },
+        "motion": {
+          "fps": 30,
+          "inner_zoom_range": [1.0, 1.055],
+          "headline_spring": { "stiffness": 290, "damping": 15 },
+          "ring_pulse_dur_s": 0.30,
+          "ring_color": "rgba(255, 244, 181, 0.55 -> 0)",
+          "ring_line_width_720p": 3.5,
+          "ring_expand_px_720p": 18,
+          "foreground_eq": "eq=brightness=0.02:contrast=1.05:saturation=1.05"
+        },
+        "sfx": [
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/whoosh_card_fan.wav", "volume": 0.16, "trigger": "per_speaker_cut" }
+        ]
+      },
+      "reference_code": [
+        "output/2026-12-10_coffee_koubo/test_units/render_tu_v2_overlays.mjs",
+        "output/2026-12-10_coffee_koubo/test_units/build_test_units_v2.py"
+      ],
+      "verified_sample": "output/2026-12-10_coffee_koubo/test_units/tu2_v2_cs2_dynamic_circle.mp4",
+      "verified_sheet": "output/2026-12-10_coffee_koubo/test_units/tu2_v2_sheet.jpg"
+    },
+    {
+      "id": "pc1_top_persistent_prices",
+      "code": "PC1-Top",
+      "name": "顶部多品牌持久价签横排",
+      "category": "product-review / pricing",
+      "status": "approved",
+      "approved_at": "2026-12-11",
+      "summary": "价格/产品规格对比阶段，在人物头顶安全空白区一字横排 4 张圆角白卡（含官方真标、实付大字与角标），按 FunASR 同音别名时间戳逐张弹入并脉冲高亮，全程同框保留至阶段末尾统一退场。",
+      "rules": [
+        "卡片区固定于人物头顶安全空白区（720p 下 x=21..699, y=86..260，1080p 等比 ×1.5），严禁压头压脸",
+        "关键词触发器必须支持同音别名字典匹配（如库迪/酷迪、古茗/股民），确保每品牌都按口播精准弹入并全程停留至本阶段结束"
+      ],
+      "specs": {
+        "720p": { "canvas": "720x1280", "top_px": 86, "card_size_px": "162x174", "gap_px": 10, "lefts_px": [21, 193, 365, 537] },
+        "1080p": { "canvas": "1080x1920", "device_scale_factor": 1.5, "top_px": 129, "card_size_px": "243x261", "gap_px": 15 },
+        "motion": { "fps": 30, "spring_in": { "stiffness": 280, "damping": 15 }, "active_glow_s": 1.8, "exit_dur_s": 0.35 },
+        "sfx": [
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/pop_tag.wav", "volume": 0.24, "trigger": "per_brand_tIn" },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/whoosh_card_fan.wav", "volume": 0.14, "trigger": "batch_exit" }
+        ]
+      },
+      "reference_code": "output/2026-12-10_coffee_koubo/test_units_v3/render_tu_v3_overlays.mjs",
+      "verified_sample": "output/2026-12-10_coffee_koubo/test_units_v3/tu3_pc1_top_prices.mp4",
+      "verified_sheet": "output/2026-12-10_coffee_koubo/test_units_v3/tu_v3_overview_sheet.jpg"
+    },
+    {
+      "id": "em1_emotion_capture_kit",
+      "code": "EM1",
+      "name": "中段盲测情绪抓拍套件",
+      "category": "product-review / tasting-reaction",
+      "status": "approved",
+      "approved_at": "2026-12-11",
+      "summary": "实测/试喝阶段情绪增强套件：包含右上实时初印象记分卡、顶部留白区手写趣味花字贴纸、红框微震动吐槽盖章，以及平滑 1.00->1.12x 情绪微推进运镜。",
+      "rules": [
+        "仅在留白或右上角区域放置记分卡与倾斜花字（避免遮挡操作杯与人脸），配合 1.09x–1.12x 平滑微推放大情绪反转句",
+        "禁止使用评分胶囊与倍速胶囊"
+      ],
+      "specs": {
+        "720p": { "canvas": "720x1280", "live_panel_xy": [448, 76], "sticker_y_range": [112, 220], "micro_zoom_range": [1.0, 1.12] },
+        "1080p": { "canvas": "1080x1920", "device_scale_factor": 1.5, "live_panel_xy": [672, 114], "micro_zoom_range": [1.0, 1.12] },
+        "sfx": [
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/pop_tag.wav", "volume": 0.22 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/ding_crisp.wav", "volume": 0.18 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/slam_reject.wav", "volume": 0.22 }
+        ]
+      },
+      "reference_code": "output/2026-12-10_coffee_koubo/test_units_v3/render_tu_v3_overlays.mjs",
+      "verified_sample": "output/2026-12-10_coffee_koubo/test_units_v3/tu4_em1_emotion_capture.mp4",
+      "verified_sheet": "output/2026-12-10_coffee_koubo/test_units_v3/tu_v3_overview_sheet.jpg"
+    },
+    {
+      "id": "sb1_scoreboard_top_rack",
+      "code": "SB1",
+      "name": "顶部实时柱状均分榜",
+      "category": "product-review / scoring",
+      "status": "approved",
+      "approved_at": "2026-12-11",
+      "summary": "唱分汇总环节在主播头顶空白区常驻暗咖磨砂面板，各编号盲杯按均分比例随口播逐根弹性生长，垫底柱打红标、冠军柱打金标，同步伴奏与轻提示音构建悬念。",
+      "rules": [
+        "柱状面板固定在人物头顶留白带（720p 下 x=22..698, y=56..250），所有柱随口播逐一拔起并持续保留至点数完毕",
+        "加了 1.15x 轻度加速的唱分长段必须走 -copyts 两段式精剪，确保口播与数字柱弹出严丝合缝"
+      ],
+      "specs": {
+        "720p": { "canvas": "720x1280", "panel_xywh": [22, 56, 676, 194], "bar_width_px": 44, "bar_max_h_px": 86 },
+        "1080p": { "canvas": "1080x1920", "device_scale_factor": 1.5, "panel_xywh": [33, 84, 1014, 291], "bar_width_px": 66, "bar_max_h_px": 129 },
+        "motion": { "fps": 30, "bar_spring": { "stiffness": 230, "damping": 14 } },
+        "sfx": [
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/pop_tag.wav", "volume": 0.22 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/slam_reject.wav", "volume": 0.22 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/sparkle_hang.wav", "volume": 0.22 }
+        ]
+      },
+      "reference_code": "output/2026-12-10_coffee_koubo/test_units_v3/render_tu_v3_overlays.mjs",
+      "verified_sample": "output/2026-12-10_coffee_koubo/test_units_v3/tu5_sb1_scoreboard_rack.mp4",
+      "verified_sheet": "output/2026-12-10_coffee_koubo/test_units_v3/tu_v3_overview_sheet.jpg"
+    },
+    {
+      "id": "rc1_reveal_tier_cost",
+      "code": "RC1",
+      "name": "真身揭晓双联卡与价梯成本公式卡",
+      "category": "product-review / reveal-cost",
+      "status": "approved",
+      "approved_at": "2026-12-11",
+      "summary": "Act 4 揭晓与算账收口三件套：盲杯战绩➔官方真标双联揭晓卡、品牌真实到手价阶梯拆解卡、以及自磨单杯成本三节点公式卡，全部贴合头顶空白区按口播节奏渐次点亮。",
+      "rules": [
+        "揭晓双联卡左侧显示盲杯号与均分、右侧显示官方真标与最终名次，在第3杯翻车位配合 BH1 取景框形成视觉爆点",
+        "价梯卡与成本公式卡须先按口播时间点逐节点弹出（如 ¥9.9 -> ¥10.9 -> ¥17；¥50 ÷ 10g = ¥5），禁止一次性干巴贴大图"
+      ],
+      "specs": {
+        "720p": { "canvas": "720x1280", "panel_x_px": 34, "panel_top_px": 76, "panel_width_px": 652 },
+        "1080p": { "canvas": "1080x1920", "device_scale_factor": 1.5, "panel_x_px": 51, "panel_top_px": 114, "panel_width_px": 978 },
+        "motion": { "fps": 30, "node_pop_spring": { "stiffness": 280, "damping": 14 } },
+        "sfx": [
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/whoosh_card_fan.wav", "volume": 0.16 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/pop_tag.wav", "volume": 0.22 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/ding_crisp.wav", "volume": 0.24 },
+          { "file": "output/2026-12-03_coffee_koubo/test_units/audio/sparkle_hang.wav", "volume": 0.24 }
+        ]
+      },
+      "reference_code": "output/2026-12-10_coffee_koubo/test_units_v3/render_tu_v3_overlays.mjs",
+      "verified_sample": "output/2026-12-10_coffee_koubo/test_units_v3/tu6_rc1_reveal_cost.mp4",
+      "verified_sheet": "output/2026-12-10_coffee_koubo/test_units_v3/tu_v3_overview_sheet.jpg"
+    }
+  ]
+}

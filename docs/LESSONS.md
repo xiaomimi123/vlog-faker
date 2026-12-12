@@ -59,3 +59,38 @@
 - **现象 / 踩的坑**：草稿成功加载出全部轨道和 `02:55` 时长后，时间轴上的 `~/Documents` 源视频、贴片和音频仍全部飘红显示“暂无访问权限”，播放器报错 `Unsupported Media`。
 - **真正原因**：macOS 版剪映专业版启用了 `com.apple.security.app-sandbox`，仅持有 `com.apple.security.assets.movies.read-write`（即 `~/Movies` 目录读写权限），无权直接访问用户 `~/Documents` 下的任意文件夹。
 - **正确做法 / 避坑规则**：`export_to_jianying_draft` 默认启用 `bundle_media=True`（`material_save_mode=1`），使用 APFS `cp -c`（Copy-on-Write 零额外占用克隆，非 APFS 时回退 `shutil.copy2`）将全部视频、透明贴片 `.mov`、配音和音效打包进草稿内部 `Resources/local/`，并将 `draft_info.json` 与 `draft_meta_info.json` 内所有素材路径统一切换到 `Resources/local/`，彻底免除手动“链接媒体”。
+
+### 2026-12-03 测评口播严禁套用日常 Vlog 模板，建立「快速审稿预览 + 最小测试单元选型」工作流
+- **现象 / 踩的坑**：首次处理「5款冻干黑咖横评」测评口播素材时，直接沿用了日常 Vlog（老马不老 / 徐思颖）的慢节奏/开场标题卡与 V1 打卡体系，且初版直接以 1080×1920 最高画质渲染近 6 分钟成片（耗时近 14 分钟）再交付审稿，导致风格不匹配且审稿/修改成本过高。
+- **真正原因**：① 测评/带货口播视频与日常叙事 Vlog 在开场钩子、切镜呼吸、产品对比信息密度、花字质感与音效节奏上有本质差异，不能跨品类套模板；② 初稿审稿阶段无需最高画质渲染，动效/封面/美颜等细节也不应每次都重新渲染整条长片来确认。
+- **正确做法 / 避坑规则**：① 遇到测评/口播等新视频类型，先拆解用户提供的同品类参考风格视频再定制编排与包装；② 初版整片审稿统一采用**快速预览画质**（如 `720×1280` 或 `540×960`、`ultrafast`、`crf 26`、轻量滤镜近似），确保快速出片供用户审稿，待风格与动效最终拍板后再用原片最高画质正式导出；③ 任何动效、评级贴纸、花字、美颜参数与封面改版，先出 **5–15 秒最小测试单元成品**（或对比展板）供用户选定后再合入全篇。
+
+### 2026-12-04 禁止仅凭 10-bit（10le）像素格式误判 SDR 素材为 HDR
+- **现象 / 踩的坑**：将 10-bit 拍摄的 BT.709 SDR 素材（`pix_fmt=yuv420p10le`, `color_transfer=bt709`）送入 `render_timeline` 后，成片整体亮度被大幅压暗约 30%（`YAVG` 从 `145` 跌至 `100`、`YMAX` 被压至 `190`）。
+- **真正原因**：`vlogcraft/collect/probe.py` 原判定逻辑为 `color_transfer in (...) or "10le" in pix_fmt`，把所有 10-bit SDR 素材误判为 `is_hdr=True`，从而在 SDR 上错误叠跑了 `zscale=t=linear:npl=100,...,tonemap=hable` 曲线。
+- **正确做法 / 避坑规则**：严格以 `color_transfer in ("arib-std-b67", "smpte2084")` 为主判定标准，仅在 `color_transfer` 缺失且 `color_primaries == "bt2020"` 叠加 `10le` 时回退判定 HDR；`bt709` 的 `yuv420p10le` 明确放行为 SDR。
+
+### 2026-12-07 无头 Chrome `about:blank` 无法直接激活 macOS `MobileAsset` 字体，必须使用本地 `@font-face` + `document.fonts.load` 断言
+- **现象 / 踩的坑**：在制作 `SUB1–SUB4`（`Lantinghei SC` / `Yuppy SC` / `Yuanti SC` / `Hannotate SC`）动效字幕对比小样时，4 组均通过 `setContent` 在无头 Chrome 中直接写字体名称并仅等待 `document.fonts.ready`，结果联系表视觉复查发现 4 组全部静默回退成了同一款系统默认无衬线字体（`PingFang SC`），完全没有字体区分度。
+- **真正原因**：① 苹果预装艺术字体与手写字体存放在 `/System/Library/AssetsV2/com_apple_MobileAsset_Font8/`，无头 Chrome 在 `page.setContent` 的 `about:blank` 上下文中无法按字体名自动激活该沙箱资产；② 未在测宽排版前校验 `document.fonts.load()` 实际加载状态，`document.fonts.ready` 会对未触发的字体直接放行。
+- **正确做法 / 避坑规则**：启动本地回环 HTTP 服务（`127.0.0.1:0`，`Content-Type: font/otf`，`Access-Control-Allow-Origin: *`）直接挂载独立 `.otf` 字体（如 `WeibeiSC-Bold.otf`、`YuppySC-Regular.otf`、`WawaSC-Regular.otf`、`LingWaiSC-Medium.otf`），通过 `@font-face` 注入并显式断言 `await document.fonts.load(...)` 返回 `status === 'loaded'` 后再执行 `initLayout()` 逐字测宽与渲染，且每次出小样必须看图验证字形确有区分。
+
+### 2026-12-07 Hook 复用后置素材会导致 `timeline_time_of_word` 误匹配 Beat 1，必须传 `after_s` 章节下界
+- **现象 / 踩的坑**：第 4 章「从夯到拉」的星屋终极「夯!!」评级贴纸（`ov_v6_h2.mov`）在 QA 抽帧中于 `160.3s` 抢先闪现 23 帧，压在了开头过渡句「那这五款咖啡喝完之后」上，而在真正的 `188.9s` 台词处反而消失。
+- **真正原因**：开场 `Hook A2`（Beat 1）提前复用截取了 `#13` 原素材末尾「可以直接给到它夯」，而第 4 章终评（Beat 67）也落在这同一 `clip_idx=13` 的同一句台词位置；`timeline_time_of_word` 从 `beats[0]` 起顺序扫描且未限制时间下界，命中 Beat 1（`~2.5s`）后，外层 `max(ch4_start, wt - hit_off)` 将其钳位至 `ch4_start`（`159.6s`）导致抢跑。
+- **正确做法 / 避坑规则**：凡是支持开场 `Hook` 复用后置素材的非线性剪辑脚本，所有后置章节的 `timeline_time_of_word` 或关键词时间回查函数必须显式传入 `after_s=ch_start` 下界过滤条件，并按 `qa` 实际抽帧核查高光叠层与台词落点是否同帧同步。
+
+### 2026-12-07 1080p 原生叠层必须同步放大 `<canvas>` 后备缓冲，混音 `alimiter` 必须显式关闭 `level` 自动增益
+- **现象 / 踩的坑**：① 将 Chrome 特效从 `720×1280` 升级至 `1080×1920` 时，若仅设置 `deviceScaleFactor: 1.5` 而未同步放大 `<canvas>` 的 `width/height` 属性，固定像素缓冲的 Canvas（包括未设 `id="cv"` 的无 ID 画布）仍按 `720×1280` 栅格化再拉伸，导致 1080p 下矢量线框与粒子变虚；② FFmpeg 混音末端使用默认 `alimiter=limit=0.88` 时未禁用自动增益，反而推高瞬时音量导致 `loudnorm` 检测 `input_tp > 0.0 dBTP` 削波。
+- **真正原因**：① DOM CSS 元素随 `deviceScaleFactor` 自动高清渲染，但 HTML5 `<canvas>` 像素缓冲区尺寸独立于 DPR，且不同动效模板存在无 `id` 的 `<canvas>`；② FFmpeg `alimiter` 默认开启 `level=enabled`（自动归一化放大输入），会在贴近 `-1 dB` 时把 True Peak 推超 `0.0 dBTP`。
+- **正确做法 / 避坑规则**：① 1080p Chrome 叠层必须在 `document.fonts.ready` 后遍历 `document.querySelectorAll('canvas')` 将 `720×1280` 画布重设为 `1080×1920` 并 `ctx.scale(1.5, 1.5)`（`SUB1` 字幕则直接用 `1080×360` 画布 + `ctx.setTransform(1.5, 0, 0, 1.5, 0, 0)`）；② 所有混音管线末端固定写 `alimiter=limit=0.80:level=disabled`，交付前用 `loudnorm=print_format=json` 断言 `input_tp < 0.0`。
+
+### 2026-12-08 剪映专业版 macOS 10.2+ 草稿必须输出 `draft_info.json`、完整伴随引用、零重叠轨道与沙盒内联素材
+- **现象 / 踩的坑**：`export_to_jianying_draft` 导出的所有草稿在 macOS 剪映专业版 `10.2.0` 中均显示黑图 `0.0B | 00:00`，点击弹出「无法打开草稿：草稿内容已损坏」。
+- **真正原因**：① macOS 剪映 `6.0+`（含 `10.2.0`）使用 `draft_info.json`（及 `.bak`）而非仅 `draft_content.json`，且 `root_meta_info.json` 缓存了 `tm_duration: 0`；② 旧导出器使用 `version: 3000000`、主视频轨设了 `attribute: 1`（隐藏/静音）、缺少 54 类完整 `materials`、缺少 `speeds`/`canvases`/`sound_channel_mappings`/`vocal_separations`/`material_animations`/`placeholder_infos` 伴随 ID（`extra_material_refs`）及 `local_material_id`；③ 含 `xfade` 转场的渲染时间线在同轨上存在 38–57 处相邻视频段重叠（`0.03s–0.45s`），且音频硬写固定 `60.0s` 未按真实时长夹紧；④ macOS 剪映受 App Sandbox 约束（仅默认可读 `~/Movies`），直接指向 `~/Documents/...` 外部路径会被沙盒拦截，同时缺少 `draft_cover.jpg`、`draft_meta_info.json`（`draft_root_path` 应为父目录、`draft_materials` 需登记全部媒体）及 `draft_virtual_store.json` 等侧车文件。
+- **正确做法 / 避坑规则**：① 同步输出符合剪映 `10.2.0`（`version: 360000`, `new_version: "75.0.0"`）的 `draft_info.json`、`draft_info.json.bak` 与 `draft_content.json`，保证所有轨道 `attribute: 0`、无片段重叠、伴随 `extra_material_refs` 全闭环；② 导出至剪映目录时自动用 `cp -c`（APFS 零空间克隆）将音视频素材内联到 `<draft_dir>/Resources/media/`；③ 自动提取/转换 `draft_cover.jpg`，补齐 `draft_meta_info.json` 与侧车文件，并原子更新 `root_meta_info.json` 中对应草稿的 `tm_duration`、`draft_timeline_materials_size` 与 `draft_json_file`。
+
+### 2026-12-11 倍速口播必须使用 `-copyts` + 容器绝对时间 `trim/atrim` 并移除单段 `loudnorm`，关键词触发须配同音别名表
+- **现象 / 踩的坑**：① 审稿周总口播 `720p` 初版时，全片 25 个口播段中 `1.0x` 段全部正常，唯独全部 4 个 `1.15x` 轻微加速口播段出现明显音画不同步（实测 `price_2` 画面错位 `-493ms`、`cost_summary` 音频滞后 `+260ms`）；② 讲解 4 款咖啡价格阶段，画面顶部只出现了星巴克和瑞幸 2 张价格卡，库迪和古茗整段静默缺失。
+- **真正原因**：① 剪切切片采用 `-ss {st} -to {en} -i {src}` 前置输入 seek 时，FFmpeg 将流位置重置到最近关键帧，导致残留的负关键帧 pre-roll 时长被紧接其后的 `setpts=(PTS-STARTPTS)/1.15` 与 `atempo=1.15` 错位压缩，再叠加单段内跑单次 `loudnorm` 的长缓冲延迟，破坏口播唇音同步；② FunASR 原文将「库迪」识别为「酷迪」、将「古茗」识别为「股民」，而 `timeline_time_of_word` 在替换纠偏前直接按原字 `find("库迪")` / `find("古茗")` 匹配，直接返回 `None`。
+- **正确做法 / 避坑规则**：① 凡涉及人声加速（或高精度对齐）的剪切片段，统一采用 **两段式 `-copyts` 精剪**：`-ss {max(0,st-2.0)} -i {src} -copyts` 配合视频 `[0:v:0]trim=start={st}:end={en},setpts=(PTS-STARTPTS)/{spd}` 与音频 `[0:a:0]atrim=start={st}:end={en},asetpts=PTS-STARTPTS,{atempo}`，**禁止在单段内跑 `loudnorm`**（统一移至终混合成主轨 `[0:a]` 处理），并用 `60fps` 原片做唇音误差校验断言 `|AV_err| <= 45ms`；② 所有 `timeline_time_of_word` 触发器必须支持同音别名列表（如 `("库迪","酷迪","酷底")`、`("古茗","股民","古民")`）并在产出阶段核查卡片数量齐全。

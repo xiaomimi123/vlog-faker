@@ -79,7 +79,13 @@ def probe_file(file_path: str | Path) -> Dict[str, Any]:
     )
     pix_fmt = video_stream.get("pix_fmt") if video_stream else None
     color_transfer = video_stream.get("color_transfer") if video_stream else None
-    is_hdr = color_transfer in ("arib-std-b67", "smpte2084") or (pix_fmt is not None and "10le" in pix_fmt)
+    color_primaries = video_stream.get("color_primaries") if video_stream else None
+    is_hdr = color_transfer in ("arib-std-b67", "smpte2084") or (
+        color_transfer in (None, "", "unknown")
+        and color_primaries == "bt2020"
+        and pix_fmt is not None
+        and "10le" in pix_fmt
+    )
 
     return {
         "file": str(path),

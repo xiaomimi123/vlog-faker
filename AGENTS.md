@@ -17,18 +17,25 @@
 
 ## 四、色彩还原、实用特效与封面标准
 1. iPhone HLG HDR → SDR 统一使用 `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`，**终版默认采用已定调的 `C4` 鲜活通透调色（`color_profile="c4_vivid"`：`eq=contrast=1.08:brightness=0.0:saturation=1.22:gamma=1.04,colorbalance=rm=0.035:gm=0.015:bm=-0.018:rh=0.015:gh=0.01:bh=-0.01,unsharp=5:5:0.45:5:5:0.0`）**；**严禁使用 `tonemap=mobius` 或正 `brightness` 造成过曝泛白**。
-2. 开场标题卡（`3.6s`）与结尾引导浮层（`5.0s`）只通过 Chrome/Puppeteer 渲染原生 `1080×1920` 透明 ProRes 4444 `.mov` 直接叠在实拍画面上；**严禁使用不透明白底卡片或暗色横屏科技卡片遮挡主角画面**。日常实用特效采用 **V1 克制体系**（开场微白闪 + 大章节左上角时间地点打卡标 + 3–5 处右侧道具/菜品标签 + 顶部 `6px` 全片柔和进度条 + 轻音量分层 SFX；已彻底停用右上角 `N× ⏩` 倍速胶囊以避免与播放器 UI 冲突）。
+2. 开场标题卡（`3.6s`）与结尾引导浮层（`5.0s`）只通过 Chrome/Puppeteer 渲染原生 `1080×1920` 透明 ProRes 4444 `.mov` 直接叠在实拍画面上；**严禁使用不透明白底卡片或暗色横屏科技卡片遮挡主角画面**。日常实用特效采用 **V1 克制体系**（开场微白闪 + 大章节左上角时间地点打卡标 + 3–5 处右侧道具/菜品标签 + 顶部 `6px` 全片柔和进度条 + 轻音量分层 SFX）。**全品类严禁叠放倍速胶囊（如 `⚡ 3.0x ...`）与打分角标胶囊（如 `高光暴击 9.7分`）；画中画小窗必须使用 30fps 实拍动态视频（Live PiP），禁止使用静态人物贴图**。
 3. **竖版封面（`1080×1440` 3:4）必须同时满足「强钩子 + 高级克制 + 双安全区」**：拒绝 Emoji 堆砌与卡通贴纸，选用无马赛克高清实拍匹配文案；标题遵循 GitHub 爆款规律（大白话反差/悬念/数字对比，如 `开小米Ultra请客，居然只花68块吃面线？`）；全部主体与文字必须严格落在 **`1:1` 核心安全区（`x: 76–1004, y: 180–1260`）** 内，并同步导出 `_safezone.png` 核验图。
 
 ## 五、干净纯伴奏 BGM 与镜头级混音
 1. **严禁使用 Demucs 从户外或餐馆带环境底噪的原片强行剥离的 BGM**（会产生水声相位失真与街景底噪融合）。必须选用干净录音室纯伴奏；若原曲含人声，须提取其中纯伴奏乐句，按节拍对齐做 `25ms acrossfade` 无缝循环 WAV（总长须大于目标成片）并归一化至 `-14 LUFS`。
-2. **严禁对嘈杂环境口播使用短释放 `sidechaincompress` + 人声 `acompressor`**（底噪会触发抽吸并抬高杂音）。统一走 `ffmpeg_renderer.py` 内置的镜头级平滑包络（`_merge_voice_intervals` + `_build_bgm_envelope_expr`，`0.45s` 斜坡，默认纯空镜 `-9.5 dB`、纯空镜占比高章节可 `-7.5 dB`、口播段 `-23.0 dB`）+ BGM 人声区 EQ 挖空（`1200Hz -4.5 dB`）+ 温和 `afftdn` + 末端 `alimiter`。
+2. **严禁对嘈杂环境口播使用短释放 `sidechaincompress` + 人声 `acompressor`**（底噪会触发抽吸并抬高杂音）。统一走 `ffmpeg_renderer.py` 内置的镜头级平滑包络（`_merge_voice_intervals` + `_build_bgm_envelope_expr`，`0.45s` 斜坡，默认纯空镜 `-9.5 dB`、纯空镜占比高章节可 `-7.5 dB`、口播段 `-23.0 dB`）+ BGM 人声区 EQ 挖空（`1200Hz -4.5 dB`）+ 温和 `afftdn` + 末端 **`alimiter=limit=0.80:level=disabled`**（显式禁用自动电平抬升以防 True Peak 突破 `0 dBTP`）。
 
 ## 六、中文专用 ASR、S4 综艺花字与零漂移同步
 1. 正式口播字幕转写**默认使用中文专用引擎 `vlogcraft/edit/analyze/funasr_engine.py`（`.venv_asr` + FunASR SeACo-Paraformer-Large + FSMN-VAD + CT-Punc）** 批量抽取逐字毫秒级起止，再结合高发方言/英文同音 `CORRECTIONS` 词表精校（仅作降级兜底时才用 `whisper-cli`，且严禁在 Whisper `--prompt` 中堆砌关键词）。
 2. 口播字幕定稿采用 **`S4` 综艺圆体 + 高光手写吐槽花字**（`style_preset="s4_variety"`：`Yuanti SC` `Fontsize=46` 暖棕描边 `#3B2314`、`MarginV=440`），单行严格控制在 **`<= 12` 个中文字符**且不拆散英文词（如 `iPhone Duo`、`eSIM`、`Vlog`）；在金句/爆笑高光点上方空白处（`top: 232px`）叠加 `Hannotate SC` 手写荧光吐槽贴纸。
 3. 字幕时间轴必须直接取自 `render_timeline` 返回的精确 `clip_starts` 与 `clip_durs`（持久化至 `*_render_meta.json` 以支持 `--overlay-only` 快速重烧），并按 `1 / speed` 缩放 ASR 偏移。
+4. 使用 Headless Chrome Canvas 渲染定制中文字体动效字幕（如 `WeibeiSC-Bold` 打字机）时，**必须通过本地 HTTP `@font-face` 加载独立 `.otf/.ttf` 并用 `document.fonts.load(...)` 断言 `status === 'loaded'` 后再执行字宽测量与排版**；同时所有后置章节的台词时间戳回查必须加 `after_s=ch_start` 下界约束，防止匹配到开场 Hook 复用的同句片段。
 
 ## 七、成片交付与多模态自检
 1. 每次正式成片交付必须同步产出：**最终成片 MP4**、**选定强钩子 `1080×1440` 封面与 `_safezone` 核验图**、以及**剪映专业版草稿**（调用 `export_to_jianying_draft`），供用户随时在剪映里精修。
 2. 交付前必须亲自完成三项实证验收后再汇报：**视觉抽帧复查**（含开场/结尾贴片、V1 打卡/进度条、S4 字幕与吐槽贴纸不挡人脸、倒置镜头与每个 `mosaic` 时间窗）、**关键衔接段音频实听**（导出 `.wav` 用 `read_file` 亲耳检查切口、SFX 音量与 BGM 混音过渡）、以及**量化核对**（`loudnorm` 响度、字幕 `max_chars <= 12`、`unittest` 引擎单测通过）。
+
+## 八、品类对标、快速审稿预览与最小测试单元规范
+1. **严格按品类对标，严禁跨品类硬套日常 Vlog 模板**：测评、产品介绍、口播带货等非日常记录类题材，禁止套用 `laoma-vlog` / `xusiying-vlog` 的节奏与 V1 打卡包装；必须先对标拆解用户指定的同品类参考风格视频后再定制模板与动效。
+2. **快速审稿预览 → 定稿最高画质导出**：新类型视频或初版审稿渲染全篇时，必须采用快速低耗预览配置（降低分辨率如 `720×1280` / `540×960`、使用 `ultrafast`/`superfast` 与 `crf 25–27`、跳过重型慢滤镜或用轻量近似），确保快速出片供用户审稿；只有在用户明确拍板最终风格与动效后，才执行原片最高画质全量导出。
+3. **最小测试单元先行选型**：动效样式（如大头特效 `BH1–BH4`）、动效字幕（如打字机/渐入 `SUB1–SUB4`）、评级贴纸、花字字体、美颜强度、封面排版等细节修改，禁止直接重渲染整条长片试错；必须先输出 **5–15 秒代表性最小测试单元成品**（含同屏对比视频与联系表）供用户选定确认，再合入完整时间线。
+4. **原生 1080p 透明叠层升级规范**：预览确认切至 `1080×1920` 终版导出时，Chrome 截图设 `deviceScaleFactor: 1.5` 的同时，必须遍历 `querySelectorAll('canvas')` 将内部缓冲尺寸升级为 `1080×1920`（或字幕 `1080×360`）并执行 `ctx.scale(1.5, 1.5)`，确保线条与字体维持原生 1080p 矢量锐度。

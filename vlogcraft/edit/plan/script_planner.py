@@ -182,6 +182,10 @@ def build_timeline_from_script(
             clip_entry["crop_x"] = float(beat["crop_x"])
         if beat.get("crop_y") is not None:
             clip_entry["crop_y"] = float(beat["crop_y"])
+        if beat.get("focus_x") is not None:
+            clip_entry["focus_x"] = float(beat["focus_x"])
+        if beat.get("focus_y") is not None:
+            clip_entry["focus_y"] = float(beat["focus_y"])
         if beat.get("audio_gain_db") is not None:
             clip_entry["audio_gain_db"] = float(beat["audio_gain_db"])
         video_track.append(clip_entry)

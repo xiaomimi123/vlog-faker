@@ -196,6 +196,126 @@ TASKS = TaskManager()
 
 # ---------------- DISCOVERY & WORKSPACE OVERVIEW ----------------
 
+def _resolve_material_batch_dir(base: Path, batch_name: str) -> Optional[Path]:
+    """Resolve a material batch name or workspace-relative path safely inside workspace root."""
+    raw = str(batch_name or "").strip()
+    if not raw:
+        return None
+    try:
+        cand = safe_resolve(f"library/materials/{raw}", base)
+        if cand.is_dir():
+            return cand
+    except PermissionError:
+        pass
+    try:
+        cand = safe_resolve(raw, base)
+        if cand.is_dir():
+            return cand
+    except PermissionError:
+        return None
+    for top in sorted(base.iterdir()):
+        if not top.is_dir() or top.name.startswith(".") or top.name in SKIP_SCAN_DIRS:
+            continue
+        try:
+            sub = safe_resolve(top / raw, base)
+            if sub.is_dir():
+                return sub
+        except PermissionError:
+            continue
+    return None
+
+
+def _find_matching_project_index(base: Path, batch_dir: Path) -> Optional[List[Dict[str, Any]]]:
+    """Return content_index/metadata entries matching `batch_dir` from batch dir or output/*."""
+    idx_local = batch_dir / "content_index.json"
+    local_entries = _read_json_safe(idx_local, None)
+    if isinstance(local_entries, list) and local_entries:
+        return local_entries
+
+    batch_resolved = batch_dir.resolve()
+    out_root = base / "output"
+    if not out_root.is_dir():
+        return None
+    for proj_dir in sorted(out_root.iterdir(), reverse=True):
+        if not proj_dir.is_dir() or proj_dir.name.startswith("."):
+            continue
+        for fname in ("content_index.json", "metadata.json"):
+            entries = _read_json_safe(proj_dir / fname, None)
+            if not isinstance(entries, list) or not entries:
+                continue
+            first_file = entries[0].get("file") or entries[0].get("path") or ""
+            if not first_file:
+                continue
+            try:
+                p_res = Path(first_file).resolve()
+                if p_res.parent == batch_resolved:
+                    norm = []
+                    for i, e in enumerate(entries, 1):
+                        fpath = e.get("file") or e.get("path") or ""
+                        fn = e.get("filename") or (Path(fpath).name if fpath else "")
+                        if not fn:
+                            continue
+                        item = dict(e)
+                        item.setdefault("index", i)
+                        item["filename"] = fn
+                        norm.append(item)
+                    if norm:
+                        return norm
+            except Exception:
+                continue
+    return None
+
+
+def _infer_material_dir_from_project(
+    proj_dir: Path,
+    base: Path,
+    state: Dict[str, Any],
+    script: Dict[str, Any],
+    timeline: Optional[Dict[str, Any]] = None,
+) -> Optional[Path]:
+    """Infer a project's raw material folder from state, script, metadata/content_index, or timeline."""
+    st_batch = str(state.get("material_batch") or "").strip()
+    if st_batch:
+        found = _resolve_material_batch_dir(base, st_batch)
+        if found:
+            return found
+
+    sc_mat = str(script.get("material_dir") or "").strip()
+    if sc_mat:
+        try:
+            cand = safe_resolve(sc_mat, base)
+            if cand.is_dir():
+                return cand
+        except PermissionError:
+            pass
+        found = _resolve_material_batch_dir(base, Path(sc_mat).name)
+        if found:
+            return found
+
+    for fname in ("metadata.json", "content_index.json"):
+        entries = _read_json_safe(proj_dir / fname, None)
+        if isinstance(entries, list) and entries:
+            first_file = entries[0].get("file") or entries[0].get("path") or entries[0].get("src") or ""
+            if first_file:
+                try:
+                    parent = Path(first_file).resolve().parent
+                    if parent.is_dir() and parent.is_relative_to(base.resolve()):
+                        return parent
+                except Exception:
+                    pass
+
+    if isinstance(timeline, dict):
+        vclips = timeline.get("tracks", {}).get("video", [])
+        if vclips and isinstance(vclips[0], dict) and vclips[0].get("src"):
+            try:
+                parent = safe_resolve(vclips[0]["src"], base).parent
+                if parent.is_dir():
+                    return parent
+            except Exception:
+                pass
+    return None
+
+
 def list_source_dirs(root: Optional[Path | str] = None) -> List[Dict[str, Any]]:
     base = get_workspace_root(root)
     res: List[Dict[str, Any]] = []
@@ -212,6 +332,21 @@ def list_source_dirs(root: Optional[Path | str] = None) -> List[Dict[str, Any]]:
                 "rel_path": item.name,
                 "clip_count": len(clips),
             })
+        else:
+            for sub in sorted(item.iterdir()):
+                if not sub.is_dir() or sub.name.startswith("."):
+                    continue
+                sub_clips = [
+                    f for f in sub.iterdir()
+                    if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+                ]
+                if sub_clips:
+                    rel_p = rel_to_root(sub, base)
+                    res.append({
+                        "name": rel_p,
+                        "rel_path": rel_p,
+                        "clip_count": len(sub_clips),
+                    })
     return res
 
 
@@ -248,23 +383,41 @@ def _pick_first(proj_dir: Path, patterns: List[str], exclude_sub: str = "") -> O
             if p.is_file() and (not exclude_sub or exclude_sub not in p.name)
         ]
         if cands:
-            cands.sort(key=lambda p: (len(p.name), p.stat().st_mtime), reverse=True)
+            cands.sort(key=lambda p: (p.stat().st_mtime, len(p.name)), reverse=True)
             return cands[0]
     return None
 
 
 def _find_project_files(proj_dir: Path) -> Dict[str, Optional[Path]]:
-    # Prefer v2 files if present, otherwise newest matching artifact
+    # Prefer v2/v3/1080p master files if present, otherwise newest matching artifact
     script_file = _pick_first(proj_dir, ["*_script.json", "story_script.json"])
-    timeline_file = _pick_first(proj_dir, ["*v2_timeline.json", "*_timeline.json", "timeline.json"])
-    storyboard_file = _pick_first(proj_dir, ["*_storyboard.md", "storyboard.md"])
-    render_meta_file = _pick_first(proj_dir, ["*v2_render_meta.json", "*_render_meta.json", "render_meta.json"])
-    base_mp4 = _pick_first(proj_dir, ["*v2_base.mp4", "*_base.mp4", "base.mp4"])
-    final_mp4 = _pick_first(proj_dir, ["*v2_final.mp4", "*_final.mp4", "final.mp4"], exclude_sub="_base")
-    ass_file = _pick_first(proj_dir, ["*v2.ass", "*.ass"])
+    timeline_file = _pick_first(proj_dir, [
+        "*v2_timeline.json", "*_timeline.json", "timeline.json",
+        "master_1080p/*timeline*.json", "full_v2_720p/*timeline*.json",
+    ])
+    storyboard_file = _pick_first(proj_dir, ["*_storyboard.md", "storyboard.md", "story_outline.md"])
+    render_meta_file = _pick_first(proj_dir, [
+        "*v2_render_meta.json", "*_render_meta.json", "render_meta.json",
+        "master_1080p/*render_meta.json", "v3_1080p/*render_meta.json", "v3/*render_meta.json",
+    ])
+    base_mp4 = _pick_first(proj_dir, [
+        "*v2_base.mp4", "*_base.mp4", "base.mp4",
+        "master_1080p/*base*.mp4", "v3_1080p/*base*.mp4", "v3/*base*.mp4", "full_v2_720p/*base*.mp4",
+    ])
+    final_mp4 = _pick_first(proj_dir, [
+        "*v3*1080p*final*.mp4", "*1080p*final*.mp4", "*1080p*master*.mp4",
+        "master_1080p/*master*.mp4", "master_1080p/*final*.mp4",
+        "*v2_final.mp4", "*_final.mp4", "final.mp4", "*_master.mp4",
+        "*720p_preview.mp4", "full_v2_720p/*preview.mp4",
+    ], exclude_sub="_base")
+    ass_file = _pick_first(proj_dir, [
+        "*v2.ass", "*.ass", "master_1080p/*.ass", "v3_1080p/*.ass", "v3/*.ass",
+    ])
     captions_file = _pick_first(proj_dir, ["captions_final.json", "captions.json"])
-    cover_clean = _pick_first(proj_dir, ["cover_*final.png", "cover_D1.png", "*cover*.png", "*cover*.jpg"], exclude_sub="safezone")
-    cover_safe = _pick_first(proj_dir, ["*safezone.png", "*safezone.jpg"])
+    cover_clean = _pick_first(proj_dir, [
+        "cover_*final.png", "cover_D1.png", "*cover*.png", "*cover*.jpg", "master_1080p/*cover*.png",
+    ], exclude_sub="safezone")
+    cover_safe = _pick_first(proj_dir, ["*safezone.png", "*safezone.jpg", "master_1080p/*safezone.png"])
     qa_contact = _pick_first(proj_dir, ["qa*_contact.jpg", "qa_contact.jpg"])
     return {
         "script": script_file,
@@ -310,7 +463,7 @@ def list_projects(root: Optional[Path | str] = None, include_archived: bool = Fa
         files = _find_project_files(d)
         state_file = d / "workbench_state.json"
         has_state = state_file.is_file()
-        if not any([files["script"], files["timeline"], files["final_mp4"], has_state]):
+        if not any([files["script"], files["timeline"], files["final_mp4"], files["base_mp4"], has_state]):
             continue
         is_archived = _is_historical_draft(d.name, has_state)
         if not include_archived and is_archived:
@@ -322,6 +475,8 @@ def list_projects(root: Optional[Path | str] = None, include_archived: bool = Fa
         version_count = 0
         has_story = bool(files["storyboard"])
         has_captions = bool(files["captions"] or files["ass"])
+        st: Dict[str, Any] = {}
+        sc: Dict[str, Any] = {}
         if has_state:
             try:
                 st = json.loads(state_file.read_text(encoding="utf-8"))
@@ -347,6 +502,10 @@ def list_projects(root: Optional[Path | str] = None, include_archived: bool = Fa
             except Exception:
                 pass
 
+        inferred_mat_dir = _infer_material_dir_from_project(d, base, st, sc)
+        if not mat_batch and inferred_mat_dir:
+            mat_batch = inferred_mat_dir.name
+
         reviews = _read_json_safe(d / "review_notes.json", []) or []
         if not isinstance(reviews, list):
             reviews = []
@@ -355,17 +514,21 @@ def list_projects(root: Optional[Path | str] = None, include_archived: bool = Fa
         if version_count == 0 and files["final_mp4"]:
             version_count = 1
         clip_cnt = batch_counts.get(mat_batch, 0)
+        if clip_cnt == 0 and inferred_mat_dir and inferred_mat_dir.is_dir():
+            clip_cnt = sum(
+                1 for f in inferred_mat_dir.iterdir()
+                if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+            )
         if clip_cnt == 0 and mat_batch:
-            alt_dir = base / mat_batch
-            if alt_dir.is_dir():
+            alt_dir = _resolve_material_batch_dir(base, mat_batch)
+            if alt_dir and alt_dir.is_dir():
                 clip_cnt = sum(
                     1 for f in alt_dir.iterdir()
                     if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
                 )
         if clip_cnt == 0 and files["script"]:
             try:
-                sc_tmp = json.loads(files["script"].read_text(encoding="utf-8"))
-                clip_cnt = len({str(bt.get("src", "")) for bt in sc_tmp.get("beats", []) if bt.get("src")})
+                clip_cnt = len({str(bt.get("src", "")) for bt in sc.get("beats", []) if bt.get("src")})
             except Exception:
                 pass
         has_output = bool(files["final_mp4"] or files["base_mp4"])
@@ -860,7 +1023,7 @@ def _find_cached_asr_map(
 
 
 def _backfill_batch_asr_from_cache(root: Path, batch_name: str) -> List[Dict[str, Any]]:
-    batch_dir = safe_resolve(f"library/materials/{batch_name}", root)
+    batch_dir = _resolve_material_batch_dir(root, batch_name) or safe_resolve(f"library/materials/{batch_name}", root)
     idx_file = batch_dir / "content_index.json"
     entries = _read_json_safe(idx_file, None)
     if not isinstance(entries, list) or not entries:
@@ -958,7 +1121,7 @@ def _find_storyline_md_files(root: Path, mat_batch: str, proj_dir: Optional[Path
     candidates_dirs: List[Path] = []
     if proj_dir and proj_dir.is_dir():
         candidates_dirs.append(proj_dir)
-    mat_dir = root / "library" / "materials" / mat_batch
+    mat_dir = _resolve_material_batch_dir(root, mat_batch) or (root / "library" / "materials" / mat_batch)
     if mat_dir.is_dir():
         candidates_dirs.append(mat_dir)
         bmeta = _read_json_safe(mat_dir / "batch_meta.json", {}) or {}
@@ -1809,19 +1972,26 @@ def load_project_bundle(root: Optional[Path | str], project_id: str) -> Dict[str
     render_meta = _read_json_safe(files["render_meta"], {}) or {}
     md_synopsis, md_acts = _parse_storyboard_md(files["storyboard"])
 
-    # Resolve material batch name
+    # Resolve material batch dir & name
+    mat_dir = _infer_material_dir_from_project(proj_dir, base, state, script, timeline)
     mat_dir_str = state.get("material_batch") or script.get("material_dir", "")
-    mat_batch = Path(mat_dir_str).name if mat_dir_str else ""
-    if not mat_batch and (base / "library" / "materials" / "2026-11-20").is_dir():
+    mat_batch = mat_dir.name if mat_dir else (Path(mat_dir_str).name if mat_dir_str else "")
+    if not mat_dir and not mat_batch and (base / "library" / "materials" / "2026-11-20").is_dir():
         mat_batch = "2026-11-20"
+        mat_dir = base / "library" / "materials" / "2026-11-20"
+
+    if mat_dir and mat_dir.is_dir():
+        rel_mat_dir = rel_to_root(mat_dir, base)
+        if not script.get("material_dir") or Path(str(script.get("material_dir"))).is_absolute():
+            script["material_dir"] = rel_mat_dir
 
     # Story section
     st_story = state.get("story", {})
     acts = _build_acts_from_script(script, md_acts, state_acts_meta=st_story.get("acts_meta"))
     batch_asr_count = 0
     batch_total_count = 0
-    if mat_batch and (base / "library" / "materials" / mat_batch).is_dir():
-        idx_entries = _read_json_safe(base / "library" / "materials" / mat_batch / "content_index.json", None)
+    if mat_dir and mat_dir.is_dir():
+        idx_entries = _find_matching_project_index(base, mat_dir)
         if isinstance(idx_entries, list):
             batch_total_count = len(idx_entries)
             batch_asr_count = sum(1 for e in idx_entries if e.get("full_text"))
@@ -1994,9 +2164,9 @@ def load_project_bundle(root: Optional[Path | str], project_id: str) -> Dict[str
             })
 
     clip_count_now = batch_total_count
-    if clip_count_now == 0 and mat_batch and (base / "library" / "materials" / mat_batch).is_dir():
+    if clip_count_now == 0 and mat_dir and mat_dir.is_dir():
         clip_count_now = sum(
-            1 for f in (base / "library" / "materials" / mat_batch).iterdir()
+            1 for f in mat_dir.iterdir()
             if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
         )
 
@@ -2271,23 +2441,31 @@ def save_qa_state(root: Optional[Path | str], project_id: str, checks: Dict[str,
 
 def get_batch_materials(root: Optional[Path | str], batch_name: str) -> Dict[str, Any]:
     base = get_workspace_root(root)
-    batch_dir = safe_resolve(f"library/materials/{batch_name}", base)
-    if not batch_dir.is_dir():
-        raise FileNotFoundError(f"素材批次不存在: library/materials/{batch_name}")
+    batch_dir = _resolve_material_batch_dir(base, batch_name)
+    if not batch_dir or not batch_dir.is_dir():
+        raise FileNotFoundError(f"素材批次不存在: {batch_name}")
 
     tags_file = batch_dir / "clip_tags.json"
     tags_map = _read_json_safe(tags_file, {}) or {}
     idx_file = batch_dir / "content_index.json"
-    entries = _read_json_safe(idx_file, None)
+    entries = _find_matching_project_index(base, batch_dir)
+    existing_files = {
+        f.name: f for f in batch_dir.iterdir()
+        if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
+    }
 
     clips_out: List[Dict[str, Any]] = []
     if isinstance(entries, list) and entries:
+        seen_names = set()
         for e in entries:
-            fname = e["filename"]
+            fname = e.get("filename") or ""
+            if not fname or fname not in existing_files or fname in seen_names:
+                continue
+            seen_names.add(fname)
             t = tags_map.get(fname, {})
             clips_out.append({
                 "filename": fname,
-                "rel_path": f"library/materials/{batch_name}/{fname}",
+                "rel_path": rel_to_root(batch_dir / fname, base),
                 "duration": round(float(e.get("duration", 0.0)), 2),
                 "is_hdr": bool(e.get("is_hdr", False)),
                 "has_audio": bool(e.get("has_audio", False)),
@@ -2298,11 +2476,8 @@ def get_batch_materials(root: Optional[Path | str], batch_name: str) -> Dict[str
                 "cover_candidate": bool(t.get("cover_candidate", False)),
                 "role": t.get("role", "body" if e.get("full_text") else "broll"),
             })
-    else:
-        files = sorted(
-            f for f in batch_dir.iterdir()
-            if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VIDEO_EXTS
-        )
+    if not clips_out:
+        files = sorted(existing_files.values())
         for f in files:
             try:
                 meta = probe_file(f)
@@ -2314,7 +2489,7 @@ def get_batch_materials(root: Optional[Path | str], batch_name: str) -> Dict[str
             t = tags_map.get(f.name, {})
             clips_out.append({
                 "filename": f.name,
-                "rel_path": f"library/materials/{batch_name}/{f.name}",
+                "rel_path": rel_to_root(f, base),
                 "duration": dur,
                 "is_hdr": is_hdr,
                 "has_audio": has_audio,
@@ -2334,13 +2509,14 @@ def get_batch_materials(root: Optional[Path | str], batch_name: str) -> Dict[str
 
     return {
         "batch": batch_name,
+        "batch_rel": rel_to_root(batch_dir, base),
         "count": len(clips_out),
         "total_duration": total_dur,
         "hdr_count": hdr_count,
         "privacy_count": privacy_count,
         "rotate_count": rotate_count,
         "cover_count": cover_count,
-        "has_index": idx_file.is_file(),
+        "has_index": idx_file.is_file() or bool(entries),
         "clips": clips_out,
     }
 
@@ -2352,7 +2528,9 @@ def update_clip_tags(
     tags: Dict[str, Any],
 ) -> Dict[str, Any]:
     base = get_workspace_root(root)
-    batch_dir = safe_resolve(f"library/materials/{batch_name}", base)
+    batch_dir = _resolve_material_batch_dir(base, batch_name)
+    if not batch_dir or not batch_dir.is_dir():
+        raise FileNotFoundError(f"素材批次不存在: {batch_name}")
     tags_file = batch_dir / "clip_tags.json"
     all_tags = _read_json_safe(tags_file, {}) or {}
     cur = all_tags.get(filename, {})
@@ -2371,7 +2549,10 @@ def get_or_create_clip_thumb(
     slot: int = 1,
 ) -> Path:
     base = get_workspace_root(root)
-    src = safe_resolve(f"library/materials/{batch_name}/{filename}", base)
+    batch_dir = _resolve_material_batch_dir(base, batch_name)
+    if not batch_dir or not batch_dir.is_dir():
+        raise FileNotFoundError(f"素材批次不存在: {batch_name}")
+    src = safe_resolve(batch_dir / filename, base)
     if not src.is_file():
         raise FileNotFoundError(f"素材不存在: {filename}")
     slot = max(0, min(2, int(slot)))
@@ -2728,7 +2909,7 @@ def run_batch_asr_and_outline_task(ctx: TaskContext, root: Path, project_id: str
     mat_batch = bundle["project"].get("material_batch", "")
     if not mat_batch:
         raise ValueError("当前项目未绑定素材批次")
-    mat_dir = safe_resolve(f"library/materials/{mat_batch}", root)
+    mat_dir = _resolve_material_batch_dir(root, mat_batch) or safe_resolve(f"library/materials/{mat_batch}", root)
 
     ctx.update(progress=15, step="01. 检查同源转写缓存", log=f"正在扫描批次 {mat_batch}...")
     entries = _backfill_batch_asr_from_cache(root, mat_batch)

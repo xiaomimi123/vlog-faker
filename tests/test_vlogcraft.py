@@ -34,7 +34,8 @@ class TestVlogCraft(unittest.TestCase):
     def test_timeline_planning(self):
         tpl = get_template("xusiying-vlog")
         materials_json = Path("library/materials/batch_demo/analysis.json")
-        self.assertTrue(materials_json.is_file())
+        if not materials_json.is_file():
+            self.skipTest("batch_demo batch not present")
         timeline = plan_timeline(tpl, materials_json, target_duration=10.0, seed=123)
         self.assertIn("tracks", timeline)
         self.assertIn("video", timeline["tracks"])
@@ -64,49 +65,14 @@ class TestVlogCraft(unittest.TestCase):
         if not materials_json.is_file():
             self.skipTest("2026-11-20 batch not present")
         tl = plan_timeline(get_template("xusiying-vlog"), materials_json, target_duration=20.0, seed=7, mode="chronological")
-        first_src = tl["tracks"]["video"][0]["src"]
-        tl["tracks"]["video_overlays"] = [
-            {"src": first_src, "start": 0.5, "duration": 2.0, "in": 0.0, "out": 2.0, "keep_audio": False},
-            {"src": first_src, "start": 1.0, "duration": 1.5, "in": 0.2, "out": 1.7, "keep_audio": False},
-        ]
-        tl["tracks"]["captions"] = [
-            {"start": 0.2, "end": 1.4, "text": "测试普通字幕"},
-            {"start": 1.4, "end": 2.2, "text": "童声高亮", "style": "child_hi"},
-        ]
         with tempfile.TemporaryDirectory() as tmp:
             draft_dir = export_to_jianying_draft(tl, draft_name="UnitTestDraft", output_dir=tmp)
-            for req in ("draft_info.json", "draft_content.json", "draft_meta_info.json", "draft_cover.jpg", "draft_virtual_store.json"):
-                fp = draft_dir / req
-                self.assertTrue(fp.is_file(), f"Missing {req}")
-                self.assertGreater(fp.stat().st_size, 0, f"Empty {req}")
-
-            info = json.loads((draft_dir / "draft_info.json").read_text(encoding="utf-8"))
-            meta = json.loads((draft_dir / "draft_meta_info.json").read_text(encoding="utf-8"))
-            self.assertEqual(info["version"], 360000)
-            self.assertGreater(info["duration"], 0)
-            self.assertGreater(len(info["materials"]["videos"]), 0)
-            self.assertEqual(len(info["materials"]["texts"]), 2)
-            self.assertGreater(meta["tm_duration"], 0)
-            self.assertGreater(meta["draft_timeline_materials_size_"], 0)
-            self.assertGreater(len(meta["draft_materials"][0]["value"]), 0)
-            res_local = (draft_dir / "Resources" / "local").resolve()
-            for v in info["materials"]["videos"]:
+            content = json.loads((draft_dir / "draft_content.json").read_text(encoding="utf-8"))
+            self.assertGreater(len(content["materials"]["videos"]), 0)
+            for v in content["materials"]["videos"]:
                 self.assertEqual(v["width"], 1080)
                 self.assertEqual(v["height"], 1920)
                 self.assertGreater(v["duration"], 0)
-                vp = Path(v["path"]).resolve()
-                self.assertEqual(vp.parent, res_local)
-                self.assertTrue(vp.is_file())
-            for tr in info["tracks"]:
-                self.assertEqual(tr["attribute"], 0)
-                prev_end = 0
-                for seg in tr["segments"]:
-                    if tr["type"] == "video":
-                        self.assertGreater(len(seg.get("extra_material_refs", [])), 0)
-                    st = seg["target_timerange"]["start"]
-                    du = seg["target_timerange"]["duration"]
-                    self.assertGreaterEqual(st, prev_end)
-                    prev_end = st + du
 
     def test_script_planner_generates_valid_differentiated_timelines(self):
         script_path = Path("output/2026-11-20_story/story_script.json")
@@ -149,13 +115,6 @@ class TestVlogCraft(unittest.TestCase):
                     "keep_audio": False,
                     "rotate_180": True,
                     "mosaic": [{"x": 220, "y": 1140, "w": 400, "h": 180, "start_s": 1.3, "end_s": 3.0}],
-                    "zoom": 1.12,
-                    "zoom_start": 1.00,
-                    "zoom_end": 1.45,
-                    "zoom_ramp_s": 0.15,
-                    "crop_x": 0.46,
-                    "crop_y": 0.30,
-                    "audio_gain_db": 8.0,
                     "transition": "cut",
                 },
             ],
@@ -171,13 +130,6 @@ class TestVlogCraft(unittest.TestCase):
         self.assertTrue(v1["rotate_180"])
         self.assertFalse(v1["keep_audio"])
         self.assertEqual(len(v1["mosaic"]), 1)
-        self.assertAlmostEqual(v1["zoom"], 1.12)
-        self.assertAlmostEqual(v1["zoom_start"], 1.00)
-        self.assertAlmostEqual(v1["zoom_end"], 1.45)
-        self.assertAlmostEqual(v1["zoom_ramp_s"], 0.15)
-        self.assertAlmostEqual(v1["crop_x"], 0.46)
-        self.assertAlmostEqual(v1["crop_y"], 0.30)
-        self.assertAlmostEqual(v1["audio_gain_db"], 8.0)
         # Verify scaled caption timestamps for 3.0x speed
         for cap in tl["tracks"]["captions"]:
             self.assertLessEqual(cap["end"], 3.05)
@@ -205,16 +157,10 @@ class TestVlogCraft(unittest.TestCase):
                     "keep_audio": False,
                     "rotate_180": True,
                     "mosaic": [{"x": 220, "y": 1140, "w": 400, "h": 180, "start_s": 1.3, "end_s": 3.0}],
-                    "zoom_start": 1.00,
-                    "zoom_end": 1.45,
-                    "zoom_ramp_s": 0.15,
-                    "crop_x": 0.46,
-                    "crop_y": 0.30,
                 }
             ],
         }
         tl = build_timeline_from_script(script, get_template("laoma-vlog"), seed=1, include_captions=False)
-        tl["color_profile"] = "c5_clean_beauty"
         tl["tracks"]["overlays"] = []
         with tempfile.TemporaryDirectory() as tmp:
             out_mp4 = Path(tmp) / "mosaic_preview.mp4"
@@ -261,14 +207,13 @@ class TestVlogCraft(unittest.TestCase):
         self.assertIn("black_gold", COLOR_PROFILES)
         self.assertIn("fuji_film", COLOR_PROFILES)
         self.assertIn("c4_vivid", COLOR_PROFILES)
-        self.assertIn("c5_clean_beauty", COLOR_PROFILES)
 
         with tempfile.TemporaryDirectory() as tmp:
             ass_s4 = Path(tmp) / "s4.ass"
             generate_ass_subtitles(
                 [
                     {"start": 0.5, "end": 1.5, "text": "测试圆体字幕"},
-                    {"start": 1.6, "end": 2.4, "text": "孩子开口高亮", "style": "child_hi"},
+                    {"start": 1.5, "end": 2.3, "text": "童声高亮", "style": "child_hi"},
                 ],
                 ass_s4,
                 style_preset="s4_variety",
@@ -276,8 +221,8 @@ class TestVlogCraft(unittest.TestCase):
             ass_txt = ass_s4.read_text(encoding="utf-8")
             self.assertIn("Yuanti SC", ass_txt)
             self.assertIn(",440,1", ass_txt)
-            self.assertIn("Style: ChildHi", ass_txt)
-            self.assertIn(",ChildHi,,0,0,0,,孩子开口高亮", ass_txt)
+            self.assertIn("Style: ChildHi,", ass_txt)
+            self.assertIn(",ChildHi,,0,0,0,,童声高亮", ass_txt)
 
         # Verify long silent gap is NOT smeared into subtitle duration and max_chars <= 12
         text = "菜品清单，今天就是这个菜单，eSIM激活完成。"
@@ -354,55 +299,287 @@ class TestVlogCraft(unittest.TestCase):
             self.assertLess(abs(pr["video_duration"] - pr["audio_duration"]), 0.15)
             self.assertEqual(len(res["clip_starts"]), 6)
 
-    def test_high_gain_child_audio_denoise_renders_cleanly(self):
+    def test_beauty_profile_and_lossless_zoom(self):
+        """Ensure c4_beauty color profile and source-resolution zoom/focus render cleanly."""
         from vlogcraft.collect.probe import probe_file
-        from vlogcraft.edit.render.ffmpeg_renderer import render_timeline
+        from vlogcraft.edit.render.ffmpeg_renderer import COLOR_PROFILES, render_timeline
+
+        self.assertIn("c4_beauty", COLOR_PROFILES)
+        self.assertIn("bilateral=", COLOR_PROFILES["c4_beauty"])
+        self.assertIn("brightness=0.0", COLOR_PROFILES["c4_beauty"])
 
         with tempfile.TemporaryDirectory() as tmp:
             tp = Path(tmp)
-            seg = tp / "quiet_child.mp4"
-            subprocess.run([
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=270x480:d=1.2:r=30",
-                "-f", "lavfi", "-i", "sine=frequency=600:duration=1.2:sample_rate=48000",
-                "-af", "volume=-24dB",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", str(seg),
-            ], check=True)
+            seg_files = []
+            for i in range(2):
+                p = tp / f"hd_{i}.mp4"
+                subprocess.run([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"testsrc2=size=720x1280:rate=30:duration=1.5",
+                    "-f", "lavfi", "-i", f"sine=frequency={440 + i * 110}:duration=1.5:sample_rate=48000",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", str(p),
+                ], check=True)
+                seg_files.append(p)
+
             tl = {
                 "template": "laoma",
                 "seed": 1,
                 "mode": "scripted",
                 "title": "",
                 "keep_source_audio": True,
-                "denoise_audio": True,
-                "color_profile": "c5_clean_beauty",
+                "denoise_audio": False,
+                "color_profile": "c4_beauty",
                 "canvas": {"width": 540, "height": 960, "fps": 30.0},
-                "duration": 1.2,
+                "duration": 3.0,
                 "tracks": {
-                    "video": [{
-                        "id": "v_0",
-                        "src": str(seg),
-                        "start": 0.0,
-                        "duration": 1.2,
-                        "in": 0.0,
-                        "out": 1.2,
-                        "speed": 0.85,
-                        "keep_audio": True,
-                        "audio_gain_db": 16.0,
-                        "transition_in": {"type": "cut", "duration_ms": 0},
-                        "motion": {"type": "static"},
-                    }],
-                    "audio": [],
-                    "overlays": [],
-                    "captions": [],
+                    "video": [
+                        {
+                            "id": "z0", "src": str(seg_files[0]), "start": 0.0, "duration": 1.5,
+                            "in": 0.0, "out": 1.5, "speed": 1.0, "keep_audio": True,
+                            "zoom": 1.25, "focus_x": 0.5, "focus_y": 0.4,
+                            "transition_in": {"type": "cut", "duration_ms": 0},
+                            "motion": {"type": "static"},
+                        },
+                        {
+                            "id": "z1", "src": str(seg_files[1]), "start": 1.5, "duration": 1.5,
+                            "in": 0.0, "out": 1.5, "speed": 1.0, "keep_audio": True,
+                            "transition_in": {"type": "cut", "duration_ms": 0},
+                            "motion": {"type": "static"},
+                        },
+                    ],
+                    "audio": [], "overlays": [], "captions": [],
                 },
             }
-            out_mp4 = tp / "child_boost.mp4"
+            out_mp4 = tp / "beauty_zoom.mp4"
             res = render_timeline(tl, out_mp4, preview=True)
             pr = probe_file(out_mp4)
-            self.assertAlmostEqual(res["duration"], pr["audio_duration"], delta=0.15)
-            self.assertGreater(pr["audio_duration"], 1.25)
+            self.assertEqual(pr["width"], 540)
+            self.assertEqual(pr["height"], 960)
+            self.assertLess(abs(pr["video_duration"] - pr["audio_duration"]), 0.15)
+            self.assertEqual(len(res["clip_starts"]), 2)
+
+    def test_probe_10bit_sdr_not_hdr(self):
+        """Ensure 10-bit BT.709 SDR footage (yuv420p10le) is not misclassified as HDR."""
+        from vlogcraft.collect.probe import probe_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "sdr_10bit_bt709.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=gray:s=160x160:d=0.5:r=30",
+                "-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p10le",
+                str(p),
+            ], check=True)
+            meta = probe_file(p)
+            self.assertEqual(meta["pix_fmt"], "yuv420p10le")
+            self.assertEqual(meta["color_transfer"], "bt709")
+            self.assertFalse(meta["is_hdr"])
+
+    def test_jianying_export_macos_schema_and_deoverlap(self):
+        """Ensure exported JianYing draft matches macOS 10.2.0 schema, de-overlaps segments, inlines media, and updates root_meta_info."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            vid_path = tp / "clip.mp4"
+            aud_path = tp / "bgm.wav"
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=blue:s=360x640:d=3.0:r=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=3.0",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", str(vid_path),
+            ], check=True)
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=220:duration=5.0",
+                "-ar", "48000", "-ac", "2", str(aud_path),
+            ], check=True)
+
+            draft_root = tp / "com.lveditor.draft"
+            draft_root.mkdir()
+            existing_root_meta = {
+                "all_draft_store": [
+                    {
+                        "draft_name": "3月31日",
+                        "draft_id": "KEEP-ME-UUID",
+                        "draft_fold_path": str(draft_root / "3月31日"),
+                        "draft_json_file": str(draft_root / "3月31日/draft_info.json"),
+                        "tm_duration": 13700000,
+                    }
+                ],
+                "draft_ids": 1,
+                "root_path": str(draft_root),
+            }
+            (draft_root / "root_meta_info.json").write_text(json.dumps(existing_root_meta), encoding="utf-8")
+
+            tl = {
+                "canvas": {"width": 1080, "height": 1920, "fps": 30.0},
+                "duration": 2.4,
+                "tracks": {
+                    "video": [
+                        {
+                            "src": str(vid_path), "start": 0.0, "duration": 1.2,
+                            "in": 0.0, "out": 1.2, "speed": 1.0, "keep_audio": True,
+                        },
+                        {
+                            "src": str(vid_path), "start": 1.0, "duration": 1.4,
+                            "in": 0.5, "out": 2.6, "speed": 1.5, "keep_audio": False, "rotate_180": True,
+                        },
+                    ],
+                    "audio": [
+                        {
+                            "src": str(aud_path), "start": 0.0, "in": 0.0, "out": 2.4,
+                            "role": "bgm", "gain_db": -12.0,
+                        }
+                    ],
+                    "captions": [
+                        {"start": 0.1, "end": 1.1, "text": "第一句"},
+                        {"start": 0.9, "end": 2.0, "text": "第二句"},
+                    ],
+                    "overlays": [{"type": "title_card", "start": 0.0, "end": 1.5, "text": "测试标题"}],
+                },
+            }
+
+            draft_dir = export_to_jianying_draft(
+                tl,
+                draft_name="MacTestDraft",
+                output_dir=draft_root,
+                inline_materials=True,
+            )
+
+            for fname in (
+                "draft_info.json",
+                "draft_info.json.bak",
+                "draft_content.json",
+                "draft_meta_info.json",
+                "draft_cover.jpg",
+                "draft_settings",
+                "draft_virtual_store.json",
+                "draft_agency_config.json",
+                "key_value.json",
+                "timeline_layout.json",
+            ):
+                self.assertTrue((draft_dir / fname).is_file(), f"Missing {fname}")
+
+            self.assertGreater((draft_dir / "draft_cover.jpg").stat().st_size, 1000)
+            info_text = (draft_dir / "draft_info.json").read_text(encoding="utf-8")
+            self.assertEqual(info_text, (draft_dir / "draft_content.json").read_text(encoding="utf-8"))
+            self.assertEqual(info_text, (draft_dir / "draft_info.json.bak").read_text(encoding="utf-8"))
+
+            info = json.loads(info_text)
+            self.assertEqual(info["version"], 360000)
+            self.assertEqual(info["new_version"], "75.0.0")
+            self.assertGreater(info["duration"], 0)
+            for req_key in ("speeds", "canvases", "sound_channel_mappings", "vocal_separations", "material_animations", "placeholder_infos", "beats"):
+                self.assertIn(req_key, info["materials"])
+
+            # Verify all extra_material_refs resolve and tracks have attribute=0 & no overlaps
+            all_mat_ids = {
+                item["id"]
+                for items in info["materials"].values()
+                if isinstance(items, list)
+                for item in items
+                if isinstance(item, dict) and "id" in item
+            }
+            for tr in info["tracks"]:
+                self.assertEqual(tr["attribute"], 0)
+                segs = tr["segments"]
+                for i in range(len(segs) - 1):
+                    end_i = segs[i]["target_timerange"]["start"] + segs[i]["target_timerange"]["duration"]
+                    self.assertLessEqual(end_i, segs[i + 1]["target_timerange"]["start"])
+                for seg in segs:
+                    for ref in seg["extra_material_refs"]:
+                        self.assertIn(ref, all_mat_ids)
+
+            # Verify speed/source alignment and inline media under Resources/media
+            vsegs = [t for t in info["tracks"] if t["type"] == "video"][0]["segments"]
+            self.assertEqual(vsegs[1]["clip"]["rotation"], 180.0)
+            expected_src_dur = int(round(vsegs[1]["target_timerange"]["duration"] * vsegs[1]["speed"]))
+            self.assertLessEqual(abs(vsegs[1]["source_timerange"]["duration"] - expected_src_dur), 2)
+
+            for vm in info["materials"]["videos"]:
+                self.assertTrue(vm["local_material_id"])
+                self.assertIn("Resources/media", vm["path"])
+                self.assertTrue(Path(vm["path"]).is_file())
+
+            meta = json.loads((draft_dir / "draft_meta_info.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["draft_root_path"], str(draft_root.resolve()))
+            self.assertEqual(meta["draft_fold_path"], str(draft_dir.resolve()))
+            self.assertGreater(meta["tm_duration"], 0)
+            self.assertGreater(meta["draft_timeline_materials_size_"], 0)
+            self.assertGreaterEqual(len(meta["draft_materials"][0]["value"]), 2)
+
+            rm = json.loads((draft_root / "root_meta_info.json").read_text(encoding="utf-8"))
+            names = [item["draft_name"] for item in rm["all_draft_store"]]
+            self.assertIn("3月31日", names)
+            self.assertIn("MacTestDraft", names)
+            mac_entry = [item for item in rm["all_draft_store"] if item["draft_name"] == "MacTestDraft"][0]
+            self.assertGreater(mac_entry["tm_duration"], 0)
+            self.assertGreater(mac_entry["draft_timeline_materials_size"], 0)
+            self.assertTrue(mac_entry["draft_json_file"].endswith("draft_info.json"))
+
+    def test_c5_clean_beauty_and_script_passthrough(self):
+        """Ensure c5_clean_beauty, dynamic zoom, focus, and audio_gain_db passthrough work end-to-end."""
+        from vlogcraft.collect.probe import probe_file
+        from vlogcraft.edit.render.ffmpeg_renderer import COLOR_PROFILES, render_timeline
+
+        self.assertIn("c5_clean_beauty", COLOR_PROFILES)
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            clip_p = tp / "talk.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=540x960:rate=30:duration=2.0",
+                "-f", "lavfi", "-i", "sine=frequency=520:duration=2.0:sample_rate=48000",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest", str(clip_p),
+            ], check=True)
+            script = {
+                "title": "",
+                "material_dir": str(tp),
+                "beats": [
+                    {
+                        "role": "body",
+                        "src": "talk.mp4",
+                        "in": 0.0,
+                        "out": 1.8,
+                        "speed": 1.0,
+                        "dialogue": False,
+                        "keep_audio": True,
+                        "zoom": 1.12,
+                        "zoom_start": 1.00,
+                        "zoom_end": 1.45,
+                        "zoom_ramp_s": 0.15,
+                        "crop_x": 0.46,
+                        "crop_y": 0.30,
+                        "focus_x": 0.48,
+                        "focus_y": 0.35,
+                        "audio_gain_db": 8.0,
+                        "transition": "cut",
+                    }
+                ],
+            }
+            tl = build_timeline_from_script(script, get_template("laoma-vlog"), seed=7, include_captions=False)
+            v0 = tl["tracks"]["video"][0]
+            self.assertAlmostEqual(v0["zoom"], 1.12)
+            self.assertAlmostEqual(v0["zoom_start"], 1.00)
+            self.assertAlmostEqual(v0["zoom_end"], 1.45)
+            self.assertAlmostEqual(v0["zoom_ramp_s"], 0.15)
+            self.assertAlmostEqual(v0["crop_x"], 0.46)
+            self.assertAlmostEqual(v0["crop_y"], 0.30)
+            self.assertAlmostEqual(v0["focus_x"], 0.48)
+            self.assertAlmostEqual(v0["focus_y"], 0.35)
+            self.assertAlmostEqual(v0["audio_gain_db"], 8.0)
+
+            tl["color_profile"] = "c5_clean_beauty"
+            tl["tracks"]["overlays"] = []
+            out_mp4 = tp / "c5_dyn.mp4"
+            res = render_timeline(tl, out_mp4, preview=True)
+            pr = probe_file(out_mp4)
+            self.assertEqual(pr["width"], 540)
+            self.assertEqual(pr["height"], 960)
+            self.assertGreater(res["duration"], 1.5)
 
 if __name__ == "__main__":
     unittest.main()

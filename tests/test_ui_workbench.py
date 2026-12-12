@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 from vlogcraft.collect.probe import probe_file
@@ -746,6 +747,60 @@ class TestUIWorkbench(unittest.TestCase):
             )
             self.assertEqual(code_ho, 200)
             self.assertIn("2026-12-08_prod_e2e", json.loads(body_ho.decode("utf-8"))["prompt"])
+
+    def test_nested_source_materials_and_master_project_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._build_sandbox_workspace(Path(tmp))
+            nested_dir = ws / "阮总素材" / "12月3号咖啡口播素材"
+            nested_dir.mkdir(parents=True, exist_ok=True)
+            sample_clip = nested_dir / "咖啡_01.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=0x446688:s=360x640:d=2.4:r=30",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(sample_clip),
+                ],
+                check=True,
+            )
+
+            # Project with nested master_1080p deliverable and metadata.json (no *_script.json)
+            proj_dir = ws / "output" / "2026-12-07_vlog"
+            master_dir = proj_dir / "master_1080p"
+            master_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sample_clip, master_dir / "vlog_2026-12-07_1080p_master.mp4")
+            (proj_dir / "metadata.json").write_text(
+                json.dumps([{"file": str(sample_clip), "filename": "咖啡_01.mp4", "duration": 2.4}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            ov = get_workspace_overview(ws)
+            src_names = [s["rel_path"] for s in ov["source_dirs"]]
+            self.assertIn("阮总素材/12月3号咖啡口播素材", src_names)
+            proj_ids = [p["id"] for p in ov["projects"]]
+            self.assertIn("2026-12-07_vlog", proj_ids)
+            p_info = next(p for p in ov["projects"] if p["id"] == "2026-12-07_vlog")
+            self.assertTrue(p_info["has_final"])
+            self.assertEqual(p_info["material_batch"], "12月3号咖啡口播素材")
+            self.assertEqual(p_info["material_clip_count"], 1)
+
+            # Chinese batch name via HTTP API resolves without 404 and serves thumb
+            code_m, _, body_m = _invoke_handler(
+                ws, "GET", "/api/materials/" + urllib.parse.quote("12月3号咖啡口播素材")
+            )
+            self.assertEqual(code_m, 200)
+            m_data = json.loads(body_m.decode("utf-8"))
+            self.assertEqual(m_data["count"], 1)
+            self.assertEqual(m_data["clips"][0]["rel_path"], "阮总素材/12月3号咖啡口播素材/咖啡_01.mp4")
+
+            code_t, _, body_t = _invoke_handler(
+                ws, "GET", f"/api/thumb?batch={urllib.parse.quote('12月3号咖啡口播素材')}&file={urllib.parse.quote('咖啡_01.mp4')}&slot=1"
+            )
+            self.assertEqual(code_t, 200)
+            self.assertGreater(len(body_t), 100)
+
+            # Traversal in material batch remains strictly blocked
+            code_bad, _, _ = _invoke_handler(ws, "GET", "/api/materials/..%2F..%2Fetc")
+            self.assertIn(code_bad, (403, 404))
 
 
 if __name__ == "__main__":

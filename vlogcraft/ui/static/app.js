@@ -679,14 +679,53 @@ function pickPreviewBeat(enabledBeats) {
   return { idx, beat: enabledBeats[idx] };
 }
 
-function buildEffectFrameUrl(beat, opts = {}) {
-  if (!beat) return '';
-  const rel = getBeatSrcRel(beat);
-  const mid = ((Number(beat.in || 0) + Number(beat.out || 2)) / 2).toFixed(2);
+function pickPreviewTarget(enabledBeats) {
+  if (enabledBeats.length) {
+    const { idx, beat } = pickPreviewBeat(enabledBeats);
+    if (beat) {
+      return {
+        idx,
+        video: getBeatSrcRel(beat),
+        sec: ((Number(beat.in || 0) + Number(beat.out || 2)) / 2).toFixed(2),
+        rotate_180: Boolean(beat.rotate_180),
+        beat,
+      };
+    }
+  }
+  const clips = state.batchData?.clips || [];
+  if (clips.length) {
+    const clip = clips.find(c => (c.full_text || '').trim().length > 0) || clips[0];
+    const sec = Math.min(2.0, Math.max(0.5, Number(clip.duration || 4) / 2)).toFixed(2);
+    return {
+      idx: -1,
+      video: clip.rel_path,
+      sec,
+      rotate_180: Boolean(clip.rotate_180),
+      beat: null,
+    };
+  }
+  const fallbackVideo = state.bundle?.project?.final_mp4_rel || state.bundle?.project?.base_mp4_rel || '';
+  if (fallbackVideo) {
+    return {
+      idx: -1,
+      video: fallbackVideo,
+      sec: '5.00',
+      rotate_180: false,
+      beat: null,
+    };
+  }
+  return null;
+}
+
+function buildEffectFrameUrl(target, opts = {}) {
+  if (!target) return '';
+  const rel = target.video || getBeatSrcRel(target);
+  if (!rel) return '';
+  const mid = target.sec || ((Number(target.in || 0) + Number(target.out || 2)) / 2).toFixed(2);
   const q = new URLSearchParams({
     video: rel,
     sec: mid,
-    rotate_180: beat.rotate_180 ? '1' : '0',
+    rotate_180: target.rotate_180 ? '1' : '0',
     color: opts.color || 'raw',
     beauty: opts.beauty || 'none',
     spotlight: opts.spotlight || 'none',
@@ -694,14 +733,15 @@ function buildEffectFrameUrl(beat, opts = {}) {
   return `/api/effect-frame?${q.toString()}`;
 }
 
-function buildFallbackFrameUrl(beat) {
-  if (!beat) return '';
-  const rel = getBeatSrcRel(beat);
-  const mid = ((Number(beat.in || 0) + Number(beat.out || 2)) / 2).toFixed(2);
+function buildFallbackFrameUrl(target) {
+  if (!target) return '';
+  const rel = target.video || getBeatSrcRel(target);
+  if (!rel) return '';
+  const mid = target.sec || ((Number(target.in || 0) + Number(target.out || 2)) / 2).toFixed(2);
   const q = new URLSearchParams({
     video: rel,
     sec: mid,
-    rotate_180: beat.rotate_180 ? '1' : '0',
+    rotate_180: target.rotate_180 ? '1' : '0',
   });
   return `/api/frame?${q.toString()}`;
 }
@@ -727,13 +767,14 @@ function renderEffectsView() {
   const activeMotion = motions.find(x => x.id === (vis.motion_preset || 'v1_minimal')) || motions[0] || { id: 'v1_minimal', accent: '#B85A17', name: 'V1 克制实用' };
 
   const enabledBeats = (b.script?.beats || []).filter(bt => !bt.disabled);
-  const { idx: pvIdx, beat: pvBeat } = pickPreviewBeat(enabledBeats);
+  const pvTarget = pickPreviewTarget(enabledBeats);
+  const pvIdx = pvTarget ? pvTarget.idx : -1;
   const cat = state.effectCategory || 'color';
 
   // Compute exact Before & After real FFmpeg frame URLs + labels based on active category
   let beforeLabel = '原片';
   let afterLabel = '效果';
-  let beforeUrl = buildEffectFrameUrl(pvBeat, { color: 'raw', beauty: 'none', spotlight: 'none' });
+  let beforeUrl = buildEffectFrameUrl(pvTarget, { color: 'raw', beauty: 'none', spotlight: 'none' });
   let afterUrl = beforeUrl;
   let showSubAfter = false;
   let showMotionAfter = false;
@@ -741,28 +782,28 @@ function renderEffectsView() {
   if (cat === 'color') {
     beforeLabel = '原片未调色';
     afterLabel = activeColor.name.replace('（默认）', '');
-    beforeUrl = buildEffectFrameUrl(pvBeat, { color: 'raw' });
-    afterUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id });
+    beforeUrl = buildEffectFrameUrl(pvTarget, { color: 'raw' });
+    afterUrl = buildEffectFrameUrl(pvTarget, { color: activeColor.id });
   } else if (cat === 'beauty') {
     beforeLabel = '原画人像';
     afterLabel = activeBeauty.id === 'none' ? '关闭美颜' : activeBeauty.name.replace('（推荐）', '');
-    beforeUrl = buildEffectFrameUrl(pvBeat, { color: 'raw', beauty: 'none' });
-    afterUrl = buildEffectFrameUrl(pvBeat, { color: 'raw', beauty: activeBeauty.id });
+    beforeUrl = buildEffectFrameUrl(pvTarget, { color: 'raw', beauty: 'none' });
+    afterUrl = buildEffectFrameUrl(pvTarget, { color: 'raw', beauty: activeBeauty.id });
   } else if (cat === 'spotlight') {
     beforeLabel = '常规景别';
     afterLabel = activeSpot.id === 'none' ? '常规景别' : activeSpot.name;
-    beforeUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id, spotlight: 'none' });
-    afterUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id, spotlight: activeSpot.id });
+    beforeUrl = buildEffectFrameUrl(pvTarget, { color: activeColor.id, spotlight: 'none' });
+    afterUrl = buildEffectFrameUrl(pvTarget, { color: activeColor.id, spotlight: activeSpot.id });
   } else if (cat === 'subtitle') {
     beforeLabel = '无字幕原画';
     afterLabel = activeSub.name.replace('（默认）', '');
-    beforeUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id });
+    beforeUrl = buildEffectFrameUrl(pvTarget, { color: activeColor.id });
     afterUrl = beforeUrl;
     showSubAfter = true;
   } else {
     beforeLabel = '纯净底片';
     afterLabel = activeMotion.name.replace('（推荐默认）', '');
-    beforeUrl = buildEffectFrameUrl(pvBeat, { color: activeColor.id });
+    beforeUrl = buildEffectFrameUrl(pvTarget, { color: activeColor.id });
     afterUrl = beforeUrl;
     showMotionAfter = true;
   }
@@ -785,7 +826,7 @@ function renderEffectsView() {
   const isProducing = state.activeTask && state.activeTask.status === 'running';
   const hasFinal = Boolean(b.project.final_mp4_rel);
   const split = state.compareSplit;
-  const fallbackFrameUrl = buildFallbackFrameUrl(pvBeat);
+  const fallbackFrameUrl = buildFallbackFrameUrl(pvTarget);
   const backendStale = !Array.isArray(ws.beauty_presets) || !ws.beauty_presets.length;
 
   // Render ONLY the currently selected category options on the left (clean & zero scroll fatigue)
