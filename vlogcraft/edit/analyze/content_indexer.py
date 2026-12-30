@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from ...collect.probe import probe_file
+from ...collect.probe import probe_file, probe_files_parallel
+from ..render.hw_accel import detect_hw_accel
 
 
 DEFAULT_WHISPER_MODELS = [
@@ -110,6 +111,7 @@ def build_contact_sheets(
     per_sheet = cols * rows
     sheets: List[Path] = []
 
+    use_hw = bool(detect_hw_accel().get("videotoolbox"))
     with tempfile.TemporaryDirectory(prefix="vlogcraft_thumbs_") as tmp:
         tmp_p = Path(tmp)
 
@@ -120,14 +122,17 @@ def build_contact_sheets(
                 meta = probe_file(vf)
                 seek = round(min(max(0.5, meta["duration"] * 0.35), max(0.5, meta["duration"] - 0.5)), 2)
                 is_hdr = meta.get("is_hdr", False)
+                color_transfer = meta.get("color_transfer")
             except Exception:
                 seek = 1.0
                 is_hdr = False
+                color_transfer = None
 
             filters = ["scale=270:480:force_original_aspect_ratio=increase,crop=270:480"]
             if is_hdr:
+                npl = 100 if color_transfer == "smpte2084" else 300
                 filters.append(
-                    "zscale=t=linear:npl=100,format=gbrpf32le,"
+                    f"zscale=t=linear:npl={npl},format=gbrpf32le,"
                     "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
                     "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
                 )
@@ -136,16 +141,18 @@ def build_contact_sheets(
                 f"drawbox=x=0:y=0:w=270:h=36:color=black@0.65:t=fill,"
                 f"drawtext=text='{label}':fontcolor=white:fontsize=20:x=8:y=8"
             )
-            cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+            if use_hw:
+                cmd.extend(["-hwaccel", "videotoolbox"])
+            cmd.extend([
                 "-ss", str(seek), "-i", str(vf),
                 "-vframes", "1", "-vf", ",".join(filters),
                 "-q:v", "4", str(thumb)
-            ]
+            ])
             subprocess.run(cmd, capture_output=True, text=True)
             return thumb if thumb.is_file() else None
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        with ThreadPoolExecutor(max_workers=8) as ex:
             thumbs = list(ex.map(make_thumb, enumerate(video_files)))
 
         valid_thumbs = [t for t in thumbs if t is not None]
@@ -189,19 +196,44 @@ def index_batch_content(
         if item.is_file() and not item.name.startswith(".") and item.suffix.lower() in video_exts
     ]
 
-    # 1. Visual contact sheets (fast, ~5s for 54 clips)
+    # 1. Pre-probe all files in parallel & load incremental content_index cache if available
+    metas = probe_files_parallel(files, max_workers=8)
+    index_path = b_dir / "content_index.json"
+    cached_by_sig: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+    if index_path.is_file():
+        try:
+            old_entries = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(old_entries, list):
+                for oe in old_entries:
+                    fn = oe.get("filename")
+                    sz = oe.get("size_bytes")
+                    mt = oe.get("mtime_ns")
+                    if fn is not None and sz is not None and mt is not None:
+                        cached_by_sig[(str(fn), int(sz), int(mt))] = oe
+        except Exception:
+            pass
+
+    # 2. Visual contact sheets (fast, ~3s for 54 clips)
     sheets = build_contact_sheets(files, b_dir / "sheets")
 
-    # 2. Full ASR transcription (sequential/2-worker to avoid Metal GPU contention)
+    # 3. Full ASR transcription (reuse unchanged entries; sequential Metal whisper-cli for new files)
     entries = []
-    for idx, f in enumerate(files, 1):
-        meta = probe_file(f)
-        segs = transcribe_with_whisper_cli(f, model_path=model_path) if meta.get("has_audio") else []
-        full_text = " ".join(s["text"] for s in segs).strip()
+    for idx, (f, meta) in enumerate(zip(files, metas), 1):
+        st = f.stat()
+        sig = (f.name, int(st.st_size), int(st.st_mtime_ns))
+        cached = cached_by_sig.get(sig)
+        if cached is not None:
+            segs = cached.get("segments", [])
+            full_text = cached.get("full_text", "")
+        else:
+            segs = transcribe_with_whisper_cli(f, model_path=model_path) if meta.get("has_audio") else []
+            full_text = " ".join(s["text"] for s in segs).strip()
         entries.append({
             "index": idx,
             "file": str(f),
             "filename": f.name,
+            "size_bytes": int(st.st_size),
+            "mtime_ns": int(st.st_mtime_ns),
             "duration": round(meta["duration"], 2),
             "is_hdr": meta.get("is_hdr", False),
             "has_audio": meta.get("has_audio", False),
@@ -210,8 +242,6 @@ def index_batch_content(
             "segments": segs
         })
         print(f"[{idx}/{len(files)}] {f.name} ({meta['duration']:.1f}s): {len(segs)} segs | {full_text[:45]}", flush=True)
-
-    index_path = b_dir / "content_index.json"
     index_path.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # Write human-readable transcript markdown

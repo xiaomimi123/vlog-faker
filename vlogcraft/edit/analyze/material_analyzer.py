@@ -159,7 +159,7 @@ def analyze_materials(
     material_dir: str | Path,
     output_file: str | Path = None,
     fast_speech: bool = True,
-    max_workers: int = 6
+    max_workers: int = 8
 ) -> List[Dict[str, Any]]:
     """
     Analyzes all raw material clips in a directory in chronological/filename order.

@@ -1,0 +1,117 @@
+{
+  "id": "koubo-review-v4",
+  "version": 1,
+  "name": "koubo-review-v4",
+  "description": "口播测评/横评/盲测 V4 标杆模板（J2防过曝轻磨皮 + 液态玻璃高密动效 >=70% + 零拆词字幕）",
+  "canvas": {
+    "aspect": "9:16",
+    "width": 1080,
+    "height": 1920,
+    "fps": 30.0
+  },
+  "structure": {
+    "target_duration_s": [
+      210.0,
+      360.0
+    ],
+    "sections": [
+      {
+        "role": "hook",
+        "duration_s": [
+          8.0,
+          14.0
+        ],
+        "shot_len_s": {
+          "p10": 1.1,
+          "p50": 2.4,
+          "p90": 4.0,
+          "mean": 2.5
+        }
+      },
+      {
+        "role": "body",
+        "duration_s": [
+          190.0,
+          330.0
+        ],
+        "shot_len_s": {
+          "p10": 1.2,
+          "p50": 2.8,
+          "p90": 6.5,
+          "mean": 3.2
+        }
+      },
+      {
+        "role": "outro",
+        "duration_s": [
+          3.0,
+          5.0
+        ],
+        "shot_len_s": {
+          "p10": 2.5,
+          "p50": 3.0,
+          "p90": 5.0,
+          "mean": 3.2
+        }
+      }
+    ]
+  },
+  "rhythm": {
+    "beat_sync": 0.65,
+    "cut_on": "speech_pause"
+  },
+  "transitions": {
+    "mix": {
+      "cut": 0.96,
+      "dissolve": 0.04
+    },
+    "dissolve_ms": 220
+  },
+  "motion": {
+    "mix": {
+      "static": 0.55,
+      "push-in": 0.45
+    },
+    "push_in_scale": [
+      1.0,
+      1.06
+    ]
+  },
+  "speed": {
+    "ramp_prob": 0.25,
+    "range": [
+      1.0,
+      4.0
+    ]
+  },
+  "grade": {
+    "lut": "jy_j2_clean",
+    "eq": {
+      "contrast": 1.0,
+      "saturation": 1.22,
+      "brightness": 0.005
+    }
+  },
+  "captions": {
+    "enabled": true,
+    "source": "funasr",
+    "font": "WeibeiSC-Bold",
+    "size": 48,
+    "color": "#FFFFFF",
+    "outline": {
+      "color": "#1E140E",
+      "width": 4
+    },
+    "position": {
+      "anchor": "bottom",
+      "margin_v": 420
+    },
+    "max_chars_per_line": 12,
+    "animation": "typewriter"
+  },
+  "audio": {
+    "bgm_gain_db": -10.0,
+    "duck_under_voice_db": -13.5,
+    "sfx_on_transition": 0.26
+  }
+}

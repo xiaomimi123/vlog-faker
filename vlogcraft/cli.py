@@ -22,7 +22,18 @@ from vlogcraft.edit.render.ffmpeg_renderer import render_timeline
 from vlogcraft.edit.export.jianying_exporter import export_to_jianying_draft
 from vlogcraft.templates.manager import list_templates, get_template, save_template
 from vlogcraft.eval.fidelity import evaluate_fidelity
+from vlogcraft.eval.qa_gate import run_project_qa_gate
+from vlogcraft.clean import clean_workspace_caches
+from vlogcraft.ui.lexicon_audio_service import get_global_lexicon, save_global_lexicon
+from vlogcraft.ui.publish_tracker_service import get_publish_analytics_board
 from vlogcraft.ui.server import run_server
+from vlogcraft.ui.studio_service import (
+    export_project_short_clip_bundle,
+    recommend_project_shorts_bundle,
+    sync_project_sku_to_effects,
+    sync_project_sku_to_publish_copy,
+)
+from vlogcraft.ui.vault_service import save_vault_item, search_material_vault
 
 def cmd_collect(args):
     if args.action == "ref":
@@ -171,6 +182,92 @@ def cmd_template(args):
 def cmd_ui(args):
     run_server(port=args.port)
 
+
+def cmd_qa(args):
+    res = run_project_qa_gate(Path.cwd(), args.project, fast=args.fast)
+    status_str = "PASS" if res["passed"] else "WARN"
+    print(f"=== VlogCraft QA Gate [{status_str} · {res['score']}/100] : {res['project_id']} ===")
+    print(f"Video: {res['video_rel']}")
+    for c in res["checks"]:
+        mark = "[OK]  " if c["ok"] else "[FAIL]"
+        print(f"  {mark} {c['label']}: {c['value']}")
+
+
+def cmd_clean(args):
+    res = clean_workspace_caches(Path.cwd(), keep_recent=args.keep_recent, dry_run=args.dry_run)
+    mode_lbl = "DRY-RUN (未删除文件)" if res["dry_run"] else "CLEANED (已释放空间)"
+    print(f"=== VlogCraft Cache Cleaner [{mode_lbl}] ===")
+    print(f"保留最近活跃项目 ({res['keep_recent']}): {', '.join(res['kept_recent_projects']) or '无'}")
+    print(f"可释放/已释放总计: {res['reclaimed_gb']} GB ({res['file_count']} 个中间缓存文件)")
+    for row in res["by_project"]:
+        print(f"  - {row['project']}: {row['size_gb']} GB ({row['files']} files)")
+
+
+def cmd_lexicon(args):
+    lex = get_global_lexicon(Path.cwd())
+    if args.action == "list":
+        print(f"Global Lexicon: {len(lex['corrections'])} corrections, {len(lex['protected_words'])} protected words")
+        for c in lex["corrections"][:30]:
+            print(f"  [{c.get('category', 'general')}] {c['wrong']} -> {c['right']}")
+    elif args.action == "add":
+        if not args.wrong or not args.right:
+            raise SystemExit("Usage: vlogcraft lexicon add <wrong> <right> [--cat coffee|food|vlog|general]")
+        corrs = [x for x in lex["corrections"] if x.get("wrong") != args.wrong]
+        corrs.insert(0, {"wrong": args.wrong, "right": args.right, "category": args.cat})
+        save_global_lexicon(Path.cwd(), {"corrections": corrs})
+        print(f"Added correction: {args.wrong} -> {args.right} [{args.cat}]")
+    elif args.action == "protect":
+        if not args.wrong:
+            raise SystemExit("Usage: vlogcraft lexicon protect <word>")
+        pws = list(lex["protected_words"])
+        if args.wrong not in pws:
+            pws.insert(0, args.wrong)
+        save_global_lexicon(Path.cwd(), {"protected_words": pws})
+        print(f"Protected zero-split word: {args.wrong}")
+
+
+def cmd_vault(args):
+    if args.action == "search":
+        res = search_material_vault(Path.cwd(), query=args.query or "", category=args.cat, tag=args.tag or "", limit=args.limit)
+        print(f"Vault matched {res['summary']['matched_count']} / {res['summary']['total_clips']} clips:")
+        for it in res["items"]:
+            snippet = (it.get("full_text") or it.get("note") or "")[:46]
+            print(f"  - {it['rel_path']} ({it['duration']}s) | {snippet}")
+    elif args.action == "tag":
+        if not args.query:
+            raise SystemExit("Usage: vlogcraft vault tag <rel_path> --tag <tags> [--fav]")
+        save_vault_item(Path.cwd(), {"rel_path": args.query, "favorite": bool(args.fav), "tags": args.tag or ""})
+        print(f"Updated vault metadata for: {args.query}")
+
+
+def cmd_sku(args):
+    if args.action == "sync":
+        r_eff = sync_project_sku_to_effects(Path.cwd(), args.project)
+        print(f"SKU synced to effects: {r_eff['synced_effects']} effects across {len(r_eff['updated_beats'])} beats")
+        try:
+            sync_project_sku_to_publish_copy(Path.cwd(), args.project)
+            print("SKU ranking synced to 3-platform publish copy.")
+        except Exception as exc:
+            print(f"Skipped publish copy sync: {exc}")
+
+
+def cmd_shorts(args):
+    rec = recommend_project_shorts_bundle(Path.cwd(), args.project)
+    props = rec.get("proposals") or []
+    if args.action == "recommend":
+        print(f"Recommended {len(props)} shorts for {args.project} ({rec['duration']}s):")
+        for p in props:
+            print(f"  - {p['title']}: {p['start_s']}s - {p['end_s']}s ({p['reason']})")
+    elif args.action == "auto":
+        for p in props[: max(1, int(args.top))]:
+            out = export_project_short_clip_bundle(Path.cwd(), args.project, p)
+            print(f"Exported short: {out['rel_path']} ({out['duration']}s, {out['size_mb']} MB)")
+
+
+def cmd_publish(args):
+    board = get_publish_analytics_board(Path.cwd())
+    print(board["insights_prompt"])
+
 def main():
     parser = argparse.ArgumentParser(prog="vlogcraft", description="Vlog Style Replicator & Automated Editor")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
@@ -226,6 +323,54 @@ def main():
     p_ui = subparsers.add_parser("ui", help="Launch web visual dashboard")
     p_ui.add_argument("--port", type=int, default=8765, help="Web server port (default 8765)")
     p_ui.set_defaults(func=cmd_ui)
+
+    # 7. QA Gate
+    p_qa = subparsers.add_parser("qa", help="Run 8-dimension quantitative QA gate on a project")
+    p_qa.add_argument("project", help="Project ID under output/<project>")
+    p_qa.add_argument("--fast", action="store_true", help="Skip full-file loudnorm & framemd5 decode")
+    p_qa.set_defaults(func=cmd_qa)
+
+    # 8. Cache Cleaner
+    p_clean = subparsers.add_parser("clean", help="Safely clean regenerable intermediate render caches")
+    p_clean.add_argument("--keep-recent", type=int, default=2, help="Number of newest projects to keep fully cached")
+    p_clean.add_argument("--dry-run", action="store_true", help="Preview reclaimable space without deleting")
+    p_clean.set_defaults(func=cmd_clean)
+
+    # 9. Agent Self-Driven Lexicon
+    p_lex = subparsers.add_parser("lexicon", help="Agent-maintained global homophone & zero-split lexicon")
+    p_lex.add_argument("action", choices=["list", "add", "protect"])
+    p_lex.add_argument("wrong", nargs="?", help="Misrecognized word (or word to protect)")
+    p_lex.add_argument("right", nargs="?", help="Correct spelling")
+    p_lex.add_argument("--cat", default="coffee", choices=["coffee", "food", "vlog", "general"])
+    p_lex.set_defaults(func=cmd_lexicon)
+
+    # 10. Agent Cross-Batch Vault Search
+    p_vault = subparsers.add_parser("vault", help="Agent cross-batch B-Roll & transcript search")
+    p_vault.add_argument("action", choices=["search", "tag"])
+    p_vault.add_argument("query", nargs="?", default="", help="Search keyword or rel_path for tag")
+    p_vault.add_argument("--cat", default="all", choices=["all", "dialogue", "broll", "reaction", "favorite"])
+    p_vault.add_argument("--tag", default="", help="Tag filter or comma-separated tags")
+    p_vault.add_argument("--fav", action="store_true", help="Bookmark clip as favorite B-Roll/reaction")
+    p_vault.add_argument("--limit", type=int, default=20)
+    p_vault.set_defaults(func=cmd_vault)
+
+    # 11. Agent SKU Single-Source Sync
+    p_sku = subparsers.add_parser("sku", help="Agent single-source SKU sheet sync to effects & publish copy")
+    p_sku.add_argument("action", choices=["sync"])
+    p_sku.add_argument("project", help="Project ID under output/<project>")
+    p_sku.set_defaults(func=cmd_sku)
+
+    # 12. Agent Highlight Shorts Auto-Clipper
+    p_shorts = subparsers.add_parser("shorts", help="Agent automatic highlight short clipper")
+    p_shorts.add_argument("action", choices=["recommend", "auto"])
+    p_shorts.add_argument("project", help="Project ID under output/<project>")
+    p_shorts.add_argument("--top", type=int, default=3, help="Number of highlight shorts to auto-export")
+    p_shorts.set_defaults(func=cmd_shorts)
+
+    # 13. Agent Publish Analytics Insights
+    p_pub = subparsers.add_parser("publish", help="Print publish tracker & top-hook insights for AI Director")
+    p_pub.add_argument("action", choices=["report"])
+    p_pub.set_defaults(func=cmd_publish)
 
     args = parser.parse_args()
     args.func(args)

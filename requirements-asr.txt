@@ -1,0 +1,7 @@
+# Dedicated Chinese ASR environment (.venv_asr)
+funasr>=1.1.0
+modelscope>=1.18.0
+torch>=2.2.0
+torchaudio>=2.2.0
+numpy>=1.26.0
+scipy>=1.12.0

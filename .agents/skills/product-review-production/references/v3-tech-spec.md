@@ -142,5 +142,48 @@ ffmpeg -ss {pre} -i {src} -copyts \
   "
 ```
 
-- 单段内严禁跑单次 `loudnorm`；统一直出至终混合成主轨 `[0:a]` 再统一做 `highpass=f=75,loudnorm=I=-15:TP=-1.5:LRA=9`。
+- 单段内严禁跑单次 `loudnorm`；统一直出至终混合成主轨 `[0:a]` 再统一做滤波、EQ、响度归一化与防削波限幅。
 - 质检必测：使用 `60fps` 原片（`-copyts`）做帧序列相关 + `1.0x` 纯能量包络重采样对比成片音频，断言所有口播段（尤其 `1.15x` 段）`|AV_err| <= 45ms`。
+
+---
+
+## 12. `CG2` 暖润鲜活调色与人声音色提鲜标准链（替换旧 `G2` 基线）
+
+针对口播室内棚拍与原片偏青灰问题，`CG2` 作为默认定调滤镜；在 Apple Silicon 上对口播片段仅对亮度平面做双边磨皮（`:planes=1`，提速 ~3×），预览与静音空镜直接跳过 `bilateral`：
+
+```text
+# CG2_MASTER_VF（1080p 实拍口播）
+bilateral=sigmaS=3.5:sigmaR=0.045:planes=1,
+curves=m='0/0 0.18/0.15 0.50/0.52 0.84/0.87 1/1',
+eq=contrast=1.12:brightness=0.0:saturation=1.26:gamma=1.03,
+colorbalance=rs=0.015:gs=0.000:bs=-0.018:rm=0.042:gm=0.006:bm=-0.026:rh=0.020:gh=0.005:bh=-0.018,
+unsharp=5:5:0.45:5:5:0.0
+```
+
+- **人声提鲜与混音公式**：
+  - `[0:a]` 人声主链：`highpass=f=90,equalizer=f=280:t=q:w=1.2:g=-2.0,equalizer=f=3200:t=q:w=1.2:g=3.0,treble=g=2.0:f=7500,loudnorm=I=-13.5:TP=-1.2:LRA=7,volume=1.5dB`。
+  - `[1:a]` BGM：`loudnorm=I=-14:TP=-1.5:LRA=7,highpass=f=45,equalizer=f=1200:t=q:w=1.2:g=-4.5`，包络 `broll_db=-10.0` / `speech_db=-23.5`（`ramp_s=0.35s`）。
+  - 总混音末端强制 `alimiter=limit=0.82:level=disabled`，实测 `input_tp` 稳定保持在 `-0.8 dBTP` 左右（`< 0 dBTP` 无削波）。
+
+---
+
+## 13. Apple Silicon M4 全链路 Turbo 渲染标准
+
+新建 `1080×1920` / `720×1280` 测评编译脚手架须接入 `vlogcraft/edit/render/` 核心组件（实测 4 分钟成片冷启 `121–126s`、8 分钟成片冷启 `225s`、局部增量修改 `11–60s`）：
+
+1. **确定性时间轴与三路真并发**：先用 `predict_beat_timings(fps=30)` 计算锁帧 `clip_starts` / `clip_durs`，随后并发执行「FFmpeg Beat 片段编译 × 3 路 Chrome 动效渲染（`turbo_overlay_lib.mjs`）× 分块 `SUB1` / `E2`」。
+2. **VideoToolbox 零拷贝 + PCM 无损拼接**：非 HDR/非旋转素材通过 `hw_decode_args(..., want_scale_vt=True)` 启用 `videotoolbox_vld` + `scale_vt`（`video_encoder_args` 使用 `-video_track_timescale 30000 -g 60` + `-c:a pcm_s16le`）输出 `.mov`，再用 `ffmpeg -f concat -safe 0 -c copy` 于 `~1s` 内无损拼接基轨。若片段包含 `CS2` `color=...[bg];[bg][circ]overlay=...:shortest=1`，背景 `color` 源时长须加 `0.25s` 余量防少截 1 帧。
+3. **ROI + 静态帧去重 + `QTRLE` + 分块内容哈希合成**：所有 Chrome 叠层必须在 `getLogicalRoi(job)` 与 `frameKeyForJob(job, t)` 中声明局部最小包围盒（如 `brandInfoCard`: `{x:0, y:48, width:720, height:170}`；`liveTastePanel`: `{x:420, y:56, width:300, height:320}`）与稳态 `hold` 键；管道直接走 `image2pipe -> qtrle (argb)`；终盘通过 `composite_chunked_turbo` 按 30s 切块（`partition_chunks`）并发合成并与音频混音并行执行。
+
+---
+
+## 14. 三档版本矩阵、`BI1` 卡片与 QA 防误判对齐规范
+
+- **三档时长节奏标准**：
+  - **精简版（`~230–245s` / `4m`）**：口播 `1.15x–1.20x`、空镜 `9x–10x`（适配抖音/视频号）。
+  - **标准版（`~330–360s` / `5.5–6m`）**：口播 `1.0x–1.15x`、空镜 `4.5x–5.5x`。
+  - **深度长测评（`~450–510s` / `7.5–8.5m`）**：口播 `1.0x–1.10x`，释放二次闻香、主理人深度复盘（搭配 `BI1 brandInfoCard`）与扩展彩蛋，保持 16+ 类动效、40+ 叠加层密铺全程不冷场；各版本须写入独立终版 MP4 与独立剪映草稿。
+- **防吞音余量与节点提前量**：接在 `E2` `0.25s xfade` 前的末段实拍镜头，`end` 须预留 `>= 0.45s` 尾声空间；`costFormulaCard` / `luckinTierCard` 的 `tNodes` 建议相对关键词提早 `0.40–0.45s` 弹出。
+- **QA 精确抽帧与长片 BGM 循环校验**：
+  - QA 测唇音必须直接读取交付 `FINAL_MP4`，起始帧边界须按 `round(out_t0 * fps) / fps + 0.10 - 0.001` 计算，避免 `round(cur, 4)` 将 `.XX6667` 进位成 `.XX67` 导致 `trim` 跳过 1 帧制造虚假 `+33.3ms` 误差；
+  - 成片超过 `360s` 时，QA 须抽取 `359.97s / 360.00s / 360.03s` 联系表与对应 `.wav` 验证 `-stream_loop -1` 无接缝异响。

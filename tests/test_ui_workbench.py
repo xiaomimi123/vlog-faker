@@ -802,6 +802,91 @@ class TestUIWorkbench(unittest.TestCase):
             code_bad, _, _ = _invoke_handler(ws, "GET", "/api/materials/..%2F..%2Fetc")
             self.assertIn(code_bad, (403, 404))
 
+    def test_effect_assets_registry_and_project_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self._build_sandbox_workspace(Path(tmp))
+            create_project(ws, "2026-12-18_asset_test", "demo_batch", template_id="laoma-vlog", title="资产库测试")
+
+            # Seed sample demo asset file + registry
+            demo_dir = ws / "output" / "demo_vfx"
+            demo_dir.mkdir(parents=True, exist_ok=True)
+            sample_jpg = demo_dir / "sample_sheet.jpg"
+            sample_jpg.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 32)
+            reg_dir = ws / "library" / "motion_templates"
+            reg_dir.mkdir(parents=True, exist_ok=True)
+            (reg_dir / "registry.json").write_text(
+                json.dumps({
+                    "version": "2.0",
+                    "updated_at": "2026-12-18",
+                    "templates": [
+                        {
+                            "id": "s1_receipt_cards",
+                            "code": "S1-Receipt",
+                            "name": "精品咖啡热敏小票",
+                            "group": "cards",
+                            "status": "approved",
+                            "tags": ["小票", "测评"],
+                            "summary": "热敏小票风格卡片",
+                            "verified_sheet": "output/demo_vfx/sample_sheet.jpg",
+                            "reference_code": "library/motion_templates/s1_receipt_cards.mjs",
+                        }
+                    ],
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            # GET /api/effect-assets
+            c_get, _, b_get = _invoke_handler(ws, "GET", "/api/effect-assets")
+            self.assertEqual(c_get, 200)
+            lib_data = json.loads(b_get.decode("utf-8"))
+            self.assertEqual(lib_data["total"], 1)
+            self.assertTrue(lib_data["assets"][0]["has_sheet"])
+            self.assertEqual(lib_data["assets"][0]["sheet_rel"], "output/demo_vfx/sample_sheet.jpg")
+
+            # POST /api/effect-assets creates a candidate asset and updates it
+            c_post, _, b_post = _invoke_handler(
+                ws,
+                "POST",
+                "/api/effect-assets",
+                {
+                    "code": "S3-Sub",
+                    "name": "综艺弹跳字幕",
+                    "group": "subtitles",
+                    "status": "candidate",
+                    "tags": "弹跳, 芒果金",
+                    "summary": "逐字踩点弹跳",
+                },
+            )
+            self.assertEqual(c_post, 200)
+            lib_after = json.loads(b_post.decode("utf-8"))
+            self.assertEqual(lib_after["total"], 2)
+            new_asset = next(a for a in lib_after["assets"] if a["code"] == "S3-Sub")
+            self.assertEqual(new_asset["status"], "candidate")
+            self.assertEqual(new_asset["tags"], ["弹跳", "芒果金"])
+
+            # Bind selected assets onto project
+            c_bind, _, b_bind = _invoke_handler(
+                ws,
+                "POST",
+                "/api/projects/2026-12-18_asset_test/effect-assets",
+                {"asset_ids": ["s1_receipt_cards", new_asset["id"], "s1_receipt_cards"]},
+            )
+            self.assertEqual(c_bind, 200)
+            bundle = json.loads(b_bind.decode("utf-8"))
+            self.assertEqual(bundle["visual"]["selected_assets"], ["s1_receipt_cards", new_asset["id"]])
+
+            # save_visual_config without selected_assets must preserve existing selection
+            save_visual_config(ws, "2026-12-18_asset_test", {"color_profile": "c4_vivid"})
+            reloaded = load_project_bundle(ws, "2026-12-18_asset_test")
+            self.assertEqual(reloaded["visual"]["selected_assets"], ["s1_receipt_cards", new_asset["id"]])
+
+            # Handoff prompt lists selected assets + reference script
+            c_ho, _, b_ho = _invoke_handler(ws, "GET", "/api/projects/2026-12-18_asset_test/handoff")
+            self.assertEqual(c_ho, 200)
+            prompt = json.loads(b_ho.decode("utf-8"))["prompt"]
+            self.assertIn("S1-Receipt", prompt)
+            self.assertIn("s1_receipt_cards.mjs", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

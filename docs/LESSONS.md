@@ -94,3 +94,39 @@
 - **现象 / 踩的坑**：① 审稿周总口播 `720p` 初版时，全片 25 个口播段中 `1.0x` 段全部正常，唯独全部 4 个 `1.15x` 轻微加速口播段出现明显音画不同步（实测 `price_2` 画面错位 `-493ms`、`cost_summary` 音频滞后 `+260ms`）；② 讲解 4 款咖啡价格阶段，画面顶部只出现了星巴克和瑞幸 2 张价格卡，库迪和古茗整段静默缺失。
 - **真正原因**：① 剪切切片采用 `-ss {st} -to {en} -i {src}` 前置输入 seek 时，FFmpeg 将流位置重置到最近关键帧，导致残留的负关键帧 pre-roll 时长被紧接其后的 `setpts=(PTS-STARTPTS)/1.15` 与 `atempo=1.15` 错位压缩，再叠加单段内跑单次 `loudnorm` 的长缓冲延迟，破坏口播唇音同步；② FunASR 原文将「库迪」识别为「酷迪」、将「古茗」识别为「股民」，而 `timeline_time_of_word` 在替换纠偏前直接按原字 `find("库迪")` / `find("古茗")` 匹配，直接返回 `None`。
 - **正确做法 / 避坑规则**：① 凡涉及人声加速（或高精度对齐）的剪切片段，统一采用 **两段式 `-copyts` 精剪**：`-ss {max(0,st-2.0)} -i {src} -copyts` 配合视频 `[0:v:0]trim=start={st}:end={en},setpts=(PTS-STARTPTS)/{spd}` 与音频 `[0:a:0]atrim=start={st}:end={en},asetpts=PTS-STARTPTS,{atempo}`，**禁止在单段内跑 `loudnorm`**（统一移至终混合成主轨 `[0:a]` 处理），并用 `60fps` 原片做唇音误差校验断言 `|AV_err| <= 45ms`；② 所有 `timeline_time_of_word` 触发器必须支持同音别名列表（如 `("库迪","酷迪","酷底")`、`("古茗","股民","古民")`）并在产出阶段核查卡片数量齐全。
+
+### 2026-12-14 Apple Silicon M4 全链路渲染百倍提速实践（VideoToolbox × 分块缓存合成 × ROI/QTRLE）
+- **现象 / 瓶颈**：4 分钟 `1080×1920` 成品初版全冷启需 `921s`（`239.5s` 切片 + `70.4s` concat 重编码 + `23.5s` 字幕 + `385.6s` 单进程 ProRes 4444 Chrome 叠层 + `174s` 两遍合成），且改 1 句字幕或 1 张贴纸也要从头等十余分钟；FunASR 每次启动还会触发 15–25s 在线 ModelScope 校验，在 M4 上强开 `device="mps"` 反而比 CPU 慢 3.6×（`3.25s` vs `0.90s`）。
+- **核心优化与避坑规则**：
+  1. **VideoToolbox 零拷贝硬件管线 + PCM 无损拼合**：非 HDR/非旋转 10-bit 4K HEVC 素材用 `-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld` + `fps=30,scale_vt=...,hwdownload,format=p010le,format=yuv420p` + `bilateral:planes=1` + `h264_videotoolbox`（`-video_track_timescale 30000 -g 60`）+ `-c:a pcm_s16le` 输出 `.mov`，规避 AAC priming 累积漂移，实现 `-f concat -c copy` **`0.26–0.56s`** 无损拼接（提速 >120×）；若片段内含 `color=...:d=d_lock[bg];[bg][fg]overlay=...:shortest=1`（如 `CS2`），背景 `color` 源时长须加 `0.25s` 裕量防 `shortest=1` 少截 1 帧。
+  2. **Chrome 透明层并行 + ROI + 静态帧去重 + `QTRLE image2pipe`**：通过 `turbo_overlay_lib.mjs` 并发多 Chrome 实例、仅截取局部 ROI、`image2pipe` 流式写入无损 `qtrle` (`argb`) 避免 disk PNG 与 `concat` 帧数漂移，贴片耗时从 `385.6s` 降至 **`85.1s`**、体积从 `1.9GB` 降至 `~232MB`；本地字体 HTTP 服务必须带 `Connection: close` 并在退出时调用 `server.closeAllConnections()`，否则 Keep-Alive 连接会无限阻塞进程退出。
+  3. **分块内容哈希并发合成与分块 `SUB1`**：将主片按 30s 切分（`chunk_compositor.py` + `render_ruan_sub1_turbo.mjs --chunk-dir`）并对每块独立哈希，支持 6 路并发合成 + 并发纯音频混音；改 1 处贴纸与 1 句字幕增量重出仅耗时 **`11.2s`**（**82×**），全缓存重装仅 **`0.44s`**（**>2000×**）。
+  4. **分析管线提速**：`probe_file` 增加 `(path, mtime_ns, size)` 线程安全缓存与并发探测；`funasr_engine.py` 自动解析本地 `~/.cache/modelscope` 权重目录跳过联网检查、固定 `device="cpu"`、并发抽 WAV 并持久化片级 ASR 缓存。
+
+### 2026-12-16 严禁 `ffmpeg -f concat -c copy` 混拼不同 `video_track_timescale` 的切片（致开头定格卡顿）
+- **现象 / 踩的坑**：`12月15日` 周总版预览成片前 10 秒出现 `3.59s` 画面冻结与 `15fps` 丢帧卡顿，而阮总版完全正常。
+- **真正原因**：首轮受沙箱限制触发 CPU `libx264`（默认时基 `1/15360`）缓存了 `141` 条切片，随后增量改用 `h264_videotoolbox`（`-video_track_timescale 30000` 时基 `1/30000`）仅重出修改后的 `b_002.mov`；`ffmpeg -f concat -c copy` 混拼 `1/15360` 与 `1/30000` 时基流，导致 `b_002.mov` PTS 被错倍放大并在拼接点冻结 `3.59s`、后续段降帧卡顿。
+- **正确做法 / 避坑规则**：① 在 `hw_accel.py` 中为 `libx264` 分支同样统一加上 `-video_track_timescale {timescale}`（`30000`）；② 将完整编码器参数 `v_enc` 写入每条切片的缓存哈希，确保切换编码器自动失效旧切片；③ 在 `-f concat -c copy` 前用 `ffprobe` 校验所有切片 `v:0` `time_base` 唯一一致，并在 QA 门禁中强制断言 `base_mov` `bad_deltas == 0` 及前 15 秒无连续重复定格帧。
+
+### 2026-12-15 QA 四位小数进位跳帧、`E2` 淡出吃尾音及新增 Turbo 模板漏配 ROI 避坑
+- **现象 / 踩的坑**：① 周总精简版初测 `price_roast_lk` 唇音校准突然报错 `+77ms`，但单片段 `7204/7204` 帧严丝合缝且视觉无误；② 实听片尾彩蛋 `.wav` 时发现最后三个字“谁跟你们客气”的尾音被明显压弱截断；③ 节点公式卡 `¥5 / 杯` 在说完“五块”后才慢半拍亮出；④ 长测评新增 `brandInfoCard` / `liveTastePanel` 时需防走全屏截图慢路径。
+- **真正原因**：① 帧锁定时间为 `f / 30`（当 `f % 3 == 2` 时尾数为 `.XX6667`），`predict_beat_timings` 中 `round(cur, 4)` 将其向上进位成 `.XX67`（大于真实帧 PTS `+0.000033s`），导致 QA 提取脚本用 `trim=start={clip_start+0.10}` 时跳过该帧，平白多出 `+33.3ms` 假阳性；② `E2` 衔接处混音 `afade=t=out:st=xf_off-0.05:d=0.25` 从 `base_dur - 0.30s` 就开始衰减人声，若末句台词贴底截断会直接被吃尾音；③ 节点弹簧动效需要 `~0.4s` 入场舒展期，卡在词首才启动会滞后嘴型。
+- **正确做法 / 避坑规则**：
+  1. QA 抽帧与 `SYNC` 检测必须**直接读取最终成片 `FINAL_MP4`**，起始时间按 `round(out_t0 * fps) / fps + offset - 0.001` 计算（杜绝 `.XX67` 跳过当前帧），8 点实测唇音全部稳定在 `<= 43ms`；
+  2. 末段实拍衔接 `E2` 时，`end` 必须比末字 token 结束时间戳至少延后 **`>= 0.45s`**；成本公式/价梯等逐节点 `tNodes` 相对 FunASR 关键词提前 **`0.40–0.45s`** 触发；
+  3. 超过 `360s`（BGM 母带长度）的长测评必须加测 `359.97/360.00/360.03s` 接缝与 WAV 实听，确认 `-stream_loop -1` 无接缝杂音；
+  4. 新增任何 Chrome 动效类型必须同步在 `getLogicalRoi(job)` 与 `frameKeyForJob(job, t)` 注册局部包围盒与静态 `hold` 去重键，保住 Turbo 百倍速度优势。
+
+### 2026-12-23 iPhone HLG (`arib-std-b67`) 严禁使用 `npl=100`，须按 HLG=`300` / PQ=`100` 分流并禁止美颜叠加高光抬升
+- **现象 / 踩的坑**：`12月22日` 四国水洗咖啡豆口播成片在白色咖啡袋、背景百叶窗与人脸高光区域出现严重过曝（`IMG_0464.MOV` 同帧实测 iPhone 原片 full-range `YAVG=115 / YHIGH=187`，成片飙升至 `YAVG=172 / YHIGH=249 / YMAX=255`），袋面褶皱与印字几乎泛白消失。
+- **真正原因**：① 全局 `zscale=t=linear:npl=100` 本为 PQ (`smpte2084`) 100-nit 基准参数，直接套在 1000-nit 参考峰值的 iPhone HLG (`arib-std-b67`) 上会把线性光强推约 **+1.5 档**，在未加任何调色美颜前就已将 `YAVG` 拉高至 `165.7`、`YHIGH` 拉高至 `238`；② 旧版 `soft_glow` 美颜在此基础上继续四重叠加高光抬升（`screen 0.08` + `curves 0.85→0.89` + `contrast 1.05` + `gamma 1.04`），彻底击穿白场。
+- **正确做法 / 避坑规则**：① 所有 HDR→SDR 管线必须按 `color_transfer` 分流——PQ (`smpte2084`) 用 `npl=100`，iPhone HLG (`arib-std-b67` 及默认 10-bit BT.2020) 统一使用 **`npl=300`**；② 室内浅色道具/口播场景采用高光压顶调色预设 `jy_j2_clean`（对应剪映 `色温 -2 / 饱和度 +5 / 亮度 +5 / 高光 -20 / 阴影 -5 / 光感 +10 / 清晰 +5` + `bilateral=sigmaS=3.8:sigmaR=0.042:planes=1` 轻磨皮），确保 `YAVG ~118–128`、`YHIGH <= 198` 且同片空镜与口播统一走相同色彩基线，交付前对比原片抽帧核验高光细节。
+
+### 2026-12-23 日常 Vlog V2 五项高频坑：顶栏挡额头、SDR 灰蒙与粉偏、现场舞曲撞 BGM、QA 标题遮挡与 Puppeteer 挂起
+- **现象 / 踩的坑**：① 双层堆叠顶栏 + 奶油卡片在自拍近景中压到主播额头；② 原始 SDR 片段黑场抬高泛灰（`#01 YLOW=43`、`#17 YLOW=73`），而旧版柔光叠加在 YUV `all_mode=screen` 下会把皮肤和背景染粉；③ `#21/#22` 现场舞蹈课本身带清晰伴奏，直接叠加纯伴奏 BGM 会出现两首歌打架；④ QA 联系表用 `drawbox` 盖在画面顶部 `0..34px` 会把单行顶栏裁遮一半；⑤ Node 渲染脚本 `server.close()` 后事件循环仍滞留数分钟不退出。
+- **真正原因与正确做法**：
+  1. 日常近景一律改用 **单行极简 `vs2_compact_bar`（`y=26..126px @720p`）**，并在 Puppeteer 内断言 `pl.right <= st.left - 4` 与 `row.scrollWidth <= row.clientWidth + 1`，全屏 `VS3` 舞台仅用于无口播全身宽景表演镜；
+  2. 采用 **`B2_rosy_porcelain`**：去灰曲线压实黑位（`0.17→0.11`）+ 半分辨率柔光限定亮度通道（`c0_mode=softlight:c0_opacity=0.10:c1_mode=normal:c2_mode=normal`），严禁 `all_mode=screen/softlight`；暗棚 HLG 混剪 SDR 时按实测匹配 `npl=200–220` 与 `gamma`；
+  3. 现场舞曲/强音乐片段标注 `duck_bgm_hard: true`，混音包络把外部 BGM 硬压至 **`0.002`（`-54 dB`）**（前后 `0.25s` 过渡）；
+  4. QA 联系表顶部文字条一律使用 **`pad=360:674:0:34:color=#0F172A`** 外置增高，完整暴露 100% 视频画面；
+  5. 所有 Puppeteer 渲染脚本在 `server.closeAllConnections?.(); server.close();` 之后必须显式调用 **`process.exit(0);`**。

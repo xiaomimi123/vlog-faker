@@ -1,0 +1,19 @@
+{
+  "name": "vlogcraft-motion-engine",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Headless Chrome / Puppeteer transparent QTRLE overlay & Motion Engine v2 renderer for VlogCraft",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "check:ui": "node --check vlogcraft/ui/static/app.js && node --check vlogcraft/ui/static/icons.js",
+    "studio:start": "bash scripts/studio_daemon.sh start",
+    "studio:restart": "bash scripts/studio_daemon.sh restart",
+    "studio:status": "bash scripts/studio_daemon.sh status"
+  },
+  "optionalDependencies": {
+    "puppeteer-core": "^23.0.0"
+  }
+}

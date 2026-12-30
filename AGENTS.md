@@ -4,7 +4,8 @@
 
 ## 一、先盘素材定故事，绝不盲剪
 1. 收到新批次素材后，必须先做**全量 Whisper 转写 + 首中尾三帧联系表抽帧**，梳理完整时间线与故事梗概（输出 `.md` 或 `.docx` 清单），标明主线章节、高光瞬间、过渡空镜与建议剔除片段，经用户确认后再进入编排渲染。
-2. 多章长片先试剪 1 个代表章节确认基调，用户认可后再扩展至全篇或串联拼接。
+2. **第一步同步完成分镜级动效与插画前置策划（`beat.effects`）**：梳理梗概与分镜台账时，必须同时为高光镜头规划精准的动效组件与动态插画（调用 Motion Engine v2 的 16 类模板 × 32 类动态插画 × 5 套主题），在 Markdown 台账第 8 列写明「建议动效」（如 `[roastMeter:浅中烘]`、`[flavorRadar:柑橘果酸,白花香]`、`[brewRecipeCard:15g,92°C,1:15,2:10]`、`[tastingVerdict:果酸干净|闭眼入]`、`[doodleCallout:pour_over_v60:手冲细节]`、`[statCounter:¥68:实付]`、`[keywordHighlight:直接封神]`）并同步写入 `*_script.json` 的 `beat["effects"]`；渲染管线将按 **Priority 0 最高优先级**确定性执行，避免事后仅靠关键词猜测。
+3. 多章长片先试剪 1 个代表章节确认基调，用户认可后再扩展至全篇或串联拼接。
 
 ## 二、叙事连贯与空镜 / 删减边界
 1. **结构性转场空镜一律保留并用倍速串联**：观光电梯、走廊、上下车、车窗行进、柜台操作、进店打卡、结账离店等空镜不得随意删除，统一保留并按 `1.5x–4.0x` 加速且设 `keep_audio: false`，确保空间与动作因果呼应（如上车同款车 → 行进 → 同款车下车），并让 BGM 自然托起停顿节奏。
@@ -16,7 +17,7 @@
 3. 手机倒持拍摄的素材（如贴近桌面/屏幕俯拍）必须在 beat / clip 中设 `rotate_180: true`（在运镜与打码坐标之前执行 `hflip,vflip`）。
 
 ## 四、色彩还原、实用特效与封面标准
-1. iPhone HLG HDR → SDR 统一使用 `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`，**终版默认采用已定调的 `C4` 鲜活通透调色（`color_profile="c4_vivid"`：`eq=contrast=1.08:brightness=0.0:saturation=1.22:gamma=1.04,colorbalance=rm=0.035:gm=0.015:bm=-0.018:rh=0.015:gh=0.01:bh=-0.01,unsharp=5:5:0.45:5:5:0.0`）**；**严禁使用 `tonemap=mobius` 或正 `brightness` 造成过曝泛白**。
+1. HDR → SDR 必须按传输曲线安全分流：**iPhone HLG（`arib-std-b67` 及默认 10-bit BT.2020）统一使用 `npl=300`**，**PQ（`smpte2084`）使用 `npl=100`**（`zscale=t=linear:npl={300|100},format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`；10-bit BT.709 SDR 素材严禁误判为 HDR）；调色按品类采用定稿基线（日常户外 `c4_vivid`、日常人像 `b2_rosy_porcelain` 去灰冷白皮、室内测评口播 `jy_j2_clean` 高光压顶轻磨皮）；**严禁对 HLG 使用 `npl=100`、`tonemap=mobius` 或高光抬升造成过曝泛白**。
 2. 开场标题卡（`3.6s`）与结尾引导浮层（`5.0s`）只通过 Chrome/Puppeteer 渲染原生 `1080×1920` 透明 ProRes 4444 `.mov` 直接叠在实拍画面上；**严禁使用不透明白底卡片或暗色横屏科技卡片遮挡主角画面**。日常实用特效采用 **V1 克制体系**（开场微白闪 + 大章节左上角时间地点打卡标 + 3–5 处右侧道具/菜品标签 + 顶部 `6px` 全片柔和进度条 + 轻音量分层 SFX）。**全品类严禁叠放倍速胶囊（如 `⚡ 3.0x ...`）与打分角标胶囊（如 `高光暴击 9.7分`）；画中画小窗必须使用 30fps 实拍动态视频（Live PiP），禁止使用静态人物贴图**。
 3. **竖版封面（`1080×1440` 3:4）必须同时满足「强钩子 + 高级克制 + 双安全区」**：拒绝 Emoji 堆砌与卡通贴纸，选用无马赛克高清实拍匹配文案；标题遵循 GitHub 爆款规律（大白话反差/悬念/数字对比，如 `开小米Ultra请客，居然只花68块吃面线？`）；全部主体与文字必须严格落在 **`1:1` 核心安全区（`x: 76–1004, y: 180–1260`）** 内，并同步导出 `_safezone.png` 核验图。
 
@@ -39,3 +40,11 @@
 2. **快速审稿预览 → 定稿最高画质导出**：新类型视频或初版审稿渲染全篇时，必须采用快速低耗预览配置（降低分辨率如 `720×1280` / `540×960`、使用 `ultrafast`/`superfast` 与 `crf 25–27`、跳过重型慢滤镜或用轻量近似），确保快速出片供用户审稿；只有在用户明确拍板最终风格与动效后，才执行原片最高画质全量导出。
 3. **最小测试单元先行选型**：动效样式（如大头特效 `BH1–BH4`）、动效字幕（如打字机/渐入 `SUB1–SUB4`）、评级贴纸、花字字体、美颜强度、封面排版等细节修改，禁止直接重渲染整条长片试错；必须先输出 **5–15 秒代表性最小测试单元成品**（含同屏对比视频与联系表）供用户选定确认，再合入完整时间线。
 4. **原生 1080p 透明叠层升级规范**：预览确认切至 `1080×1920` 终版导出时，Chrome 截图设 `deviceScaleFactor: 1.5` 的同时，必须遍历 `querySelectorAll('canvas')` 将内部缓冲尺寸升级为 `1080×1920`（或字幕 `1080×360`）并执行 `ctx.scale(1.5, 1.5)`，确保线条与字体维持原生 1080p 矢量锐度。
+
+## 九、Agent 后台自驱动维护规范（前端极简、零人工填表）
+前端 Web 工作台只面向用户承担**「看片审稿、A/B 对比、点选特效、一键发给 AI 改、复制三平台文案」**，严禁把词库、SKU 台账、素材标签、发布数据等表单负担抛给用户手工填写；以下 5 项能力均由 **Agent 在执行任务时自主驱动维护**：
+1. **全局词库自学习（`library/lexicon.json`）**：每次转写校对或审稿修正高频同音错词与领域专词时，Agent 主动运行 `python -m vlogcraft lexicon add <错词> <正词>` / `lexicon protect <专词>` 沉淀入库（前端在线改字幕亦会自动学习写入），实现越剪越准。
+2. **测评 SKU 数据自主建档与联动（`sku_sheet.json`）**：处理多款咖啡/食品横评盲测时，Agent 在读完素材转写与画面后自动整理 `output/<project>/sku_sheet.json` 并执行 `python -m vlogcraft sku sync <project>`，统一驱动 `beat.effects` 动效卡片文字与三平台发布文案，杜绝口播与卡片不一致。
+3. **跨批次万能素材库自主调用（`vault`）**：需要补充手冲空镜、转场画面或过往经典人物反应回切时，Agent 主动运行 `python -m vlogcraft vault search <关键词>` 检索全库 278+ 条历史素材，并在发现高质量空镜/表情包时用 `vault tag` 自动归档。
+4. **一鱼多吃高光切片自主产出（`shorts`）**：长篇测评/Vlog 终版定稿后，若用户需要衍生引流短视频，Agent 直接运行 `python -m vlogcraft shorts auto <project> --top 3` 自动裁出高能 30–45 秒切片至 `output/<project>/shorts/`。
+5. **发布复盘与爆款钩子自迭代（`publish`）**：策划新片开场钩子前，Agent 主动运行 `python -m vlogcraft publish report` 读取历史数据复盘洞察；用户口头或截图反馈某条成片播放/完播数据时，由 Agent 自动写入 `output/.publish_tracker.json` 闭环迭代。

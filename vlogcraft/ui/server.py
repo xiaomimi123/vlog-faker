@@ -7,24 +7,39 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ..clean import clean_workspace_caches
 from ..edit.export.jianying_exporter import export_to_jianying_draft
 from ..edit.plan.planner import plan_timeline
 from ..edit.render.ffmpeg_renderer import render_timeline
 from ..eval.fidelity import evaluate_fidelity
+from ..eval.qa_gate import run_project_qa_gate
 from ..templates.manager import get_template, list_templates
+from .publish_copy import reset_deliverable_publish_copy, save_deliverable_publish_copy
 from .studio_service import (
     TASKS,
     add_review_note,
+    append_vault_clip_to_project_bundle,
     attach_source_dir_to_project,
+    bind_template_default_bgm,
     build_director_handoff_prompt,
     create_project,
     delete_review_note,
+    dispatch_project_reviews_to_agent,
     export_project_jianying,
+    export_project_short_clip_bundle,
     export_review_markdown,
     extract_clean_bgm_loop,
     generate_story_outline_for_project,
+    get_agent_bridge_capabilities,
+    get_audio_library,
     get_batch_materials,
+    get_global_lexicon,
+    get_motion_catalog,
     get_motion_presets,
+    get_project_agent_dispatch_status,
+    get_project_sku_sheet_bundle,
+    get_publish_analytics_board,
+    list_effect_assets,
     get_or_create_clip_thumb,
     get_or_create_effect_frame,
     get_or_create_grid_frame,
@@ -32,8 +47,10 @@ from .studio_service import (
     get_workspace_overview,
     get_workspace_root,
     list_bgms,
+    list_deliverables,
     list_review_notes,
     load_project_bundle,
+    recommend_project_shorts_bundle,
     remove_material_from_project,
     run_batch_asr_and_outline_task,
     run_full_produce_task,
@@ -47,12 +64,24 @@ from .studio_service import (
     save_audio_config,
     save_captions,
     save_cover_png,
+    save_effect_asset,
+    save_global_lexicon,
+    save_project_effect_assets,
     save_project_script,
+    save_project_sku_sheet,
+    save_publish_tracker_entry,
     save_qa_state,
+    save_sku_summary_png,
     save_story_outline,
+    save_vault_item,
     save_visual_config,
+    search_material_vault,
     select_project_storyline,
+    set_project_primary_version,
     split_storyline_to_project,
+    sync_project_sku_to_effects,
+    sync_project_sku_to_publish_copy,
+    update_beat_effects,
     update_clip_tags,
     update_review_note,
     upload_material_stream,
@@ -65,6 +94,13 @@ class VlogCraftThreadingServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     workspace_root: Optional[Path] = None
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
@@ -121,7 +157,12 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
             return {}
         return json.loads(raw)
 
-    def _serve_file(self, file_path: Path, content_type: Optional[str] = None) -> None:
+    def _serve_file(
+        self,
+        file_path: Path,
+        content_type: Optional[str] = None,
+        download_name: Optional[str] = None,
+    ) -> None:
         if not file_path.is_file():
             self.send_error_json(404, f"文件不存在: {file_path.name}")
             return
@@ -160,6 +201,13 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
+        if download_name:
+            safe_ascii = re.sub(r"[^A-Za-z0-9._-]+", "_", download_name).strip("_") or "video.mp4"
+            utf8_enc = urllib.parse.quote(download_name, safe="")
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{utf8_enc}',
+            )
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
         self.end_headers()
@@ -197,8 +245,43 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
             if path == "/api/workspace":
                 self.send_json(get_workspace_overview(self.root_dir))
                 return
+            if path == "/api/agent-bridge":
+                force = params.get("force", ["0"])[0] in ("1", "true", "True")
+                self.send_json(get_agent_bridge_capabilities(force_refresh=force))
+                return
             if path == "/api/motion-presets":
                 self.send_json(get_motion_presets(self.root_dir))
+                return
+            if path == "/api/motion-catalog":
+                self.send_json(get_motion_catalog(self.root_dir))
+                return
+            if path == "/api/effect-assets":
+                self.send_json(list_effect_assets(self.root_dir))
+                return
+            if path == "/api/deliverables":
+                self.send_json(list_deliverables(self.root_dir))
+                return
+            if path == "/api/lexicon-audio":
+                self.send_json(get_audio_library(self.root_dir))
+                return
+            if path == "/api/vault":
+                self.send_json(
+                    search_material_vault(
+                        self.root_dir,
+                        query=params.get("q", [""])[0],
+                        category=params.get("cat", ["all"])[0],
+                        batch=params.get("batch", ["all"])[0],
+                        tag=params.get("tag", [""])[0],
+                        favorites_only=params.get("fav", ["0"])[0] in ("1", "true", "True"),
+                    )
+                )
+                return
+            if path == "/api/publish-board":
+                self.send_json(get_publish_analytics_board(self.root_dir))
+                return
+            if path == "/api/clean-cache":
+                keep_recent = int(params.get("keep_recent", ["2"])[0])
+                self.send_json(clean_workspace_caches(self.root_dir, keep_recent=keep_recent, dry_run=True))
                 return
             if path == "/api/bgms":
                 self.send_json(list_bgms(self.root_dir))
@@ -257,11 +340,25 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json(400, "缺少 path 参数")
                     return
                 target = safe_resolve(raw_p, self.root_dir)
-                self._serve_file(target)
+                dl = params.get("download", ["0"])[0] in ("1", "true", "True")
+                self._serve_file(target, download_name=target.name if dl else None)
                 return
             if path.startswith("/api/projects/") and path.endswith("/timeline-map"):
                 pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/timeline-map")])
                 self.send_json(get_project_timeline_map(self.root_dir, pid))
+                return
+            if path.startswith("/api/projects/") and path.endswith("/qa-gate"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/qa-gate")])
+                fast = params.get("fast", ["1"])[0] in ("1", "true", "True")
+                self.send_json(run_project_qa_gate(self.root_dir, pid, fast=fast))
+                return
+            if path.startswith("/api/projects/") and path.endswith("/sku-sheet"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/sku-sheet")])
+                self.send_json(get_project_sku_sheet_bundle(self.root_dir, pid))
+                return
+            if path.startswith("/api/projects/") and path.endswith("/shorts"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/shorts")])
+                self.send_json(recommend_project_shorts_bundle(self.root_dir, pid))
                 return
             if path.startswith("/api/projects/") and path.endswith("/reviews/export"):
                 pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/reviews/export")])
@@ -277,6 +374,10 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
+                return
+            if path.startswith("/api/projects/") and path.endswith("/reviews/agent-status"):
+                pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/reviews/agent-status")])
+                self.send_json(get_project_agent_dispatch_status(self.root_dir, pid))
                 return
             if path.startswith("/api/projects/") and path.endswith("/reviews"):
                 pid = urllib.parse.unquote(path[len("/api/projects/"):-len("/reviews")])
@@ -387,6 +488,48 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"ok": True, "tags": res})
                 return
 
+            if path == "/api/effect-assets":
+                self.send_json(save_effect_asset(self.root_dir, req_data))
+                return
+            if path == "/api/lexicon":
+                self.send_json(save_global_lexicon(self.root_dir, req_data))
+                return
+            if path == "/api/audio/bind-template-bgm":
+                self.send_json(
+                    bind_template_default_bgm(
+                        self.root_dir,
+                        req_data.get("template_id", ""),
+                        req_data.get("bgm_rel", ""),
+                    )
+                )
+                return
+            if path == "/api/vault/item":
+                self.send_json(save_vault_item(self.root_dir, req_data))
+                return
+            if path == "/api/publish-board/entry":
+                self.send_json(save_publish_tracker_entry(self.root_dir, req_data))
+                return
+            if path == "/api/clean-cache":
+                keep_recent = int(req_data.get("keep_recent", 2))
+                dry_run = bool(req_data.get("dry_run", True))
+                self.send_json(clean_workspace_caches(self.root_dir, keep_recent=keep_recent, dry_run=dry_run))
+                return
+            if path == "/api/deliverables/publish-copy":
+                res = save_deliverable_publish_copy(
+                    self.root_dir,
+                    req_data.get("rel_path", ""),
+                    platform=req_data.get("platform"),
+                    title=req_data.get("title"),
+                    desc=req_data.get("desc"),
+                    tags=req_data.get("tags"),
+                    platforms=req_data.get("platforms"),
+                )
+                self.send_json({"ok": True, "publish_copy": res})
+                return
+            if path == "/api/deliverables/publish-copy/reset":
+                res = reset_deliverable_publish_copy(self.root_dir, req_data.get("rel_path", ""))
+                self.send_json({"ok": True, "publish_copy": res})
+                return
             if path == "/api/bgms/extract":
                 res = extract_clean_bgm_loop(
                     self.root_dir,
@@ -445,6 +588,14 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 if action == "visual":
                     self.send_json(save_visual_config(root, pid, req_data))
+                    return
+                if action == "effect-assets":
+                    self.send_json(save_project_effect_assets(root, pid, req_data.get("asset_ids", [])))
+                    return
+                m_beff = re.match(r"^beats/(\d+)/effects$", action)
+                if m_beff:
+                    beat_idx = int(m_beff.group(1))
+                    self.send_json(update_beat_effects(root, pid, beat_idx, req_data.get("effects", [])))
                     return
                 if action == "render-base":
                     prev = bool(req_data.get("preview", False))
@@ -526,6 +677,9 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                 if action == "reviews":
                     self.send_json(add_review_note(root, pid, req_data))
                     return
+                if action == "reviews/dispatch":
+                    self.send_json(dispatch_project_reviews_to_agent(root, pid, req_data))
+                    return
                 m_rev_upd = re.match(r"^reviews/([^/]+)/update$", action)
                 if m_rev_upd:
                     nid = urllib.parse.unquote(m_rev_upd.group(1))
@@ -538,6 +692,32 @@ class VlogCraftHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 if action == "export-jianying":
                     self.send_json(export_project_jianying(root, pid, draft_name=req_data.get("draft_name")))
+                    return
+                if action == "versions/primary":
+                    self.send_json(set_project_primary_version(root, pid, req_data.get("rel_path", "")))
+                    return
+                if action == "sku-sheet":
+                    self.send_json(save_project_sku_sheet(root, pid, req_data))
+                    return
+                if action == "sku-sheet/sync-effects":
+                    self.send_json(sync_project_sku_to_effects(root, pid))
+                    return
+                if action == "sku-sheet/sync-publish":
+                    self.send_json(sync_project_sku_to_publish_copy(root, pid))
+                    return
+                if action == "sku-sheet/card-png":
+                    self.send_json(save_sku_summary_png(root, pid, req_data.get("png_b64", "")))
+                    return
+                if action == "vault-append":
+                    self.send_json(append_vault_clip_to_project_bundle(root, pid, req_data))
+                    return
+                if action == "shorts/export":
+                    title_lbl = str(req_data.get("title") or "高光切片")
+                    task = TASKS.submit(
+                        f"导出高光切片：{title_lbl}（{pid}）",
+                        lambda ctx: export_project_short_clip_bundle(root, pid, req_data),
+                    )
+                    self.send_json({"task": task})
                     return
 
             # Legacy compatibility routes

@@ -1,0 +1,208 @@
+{
+  "version": "1.0",
+  "updated_at": "2026-12-28 11:09",
+  "corrections": [
+    {
+      "wrong": "乐赛",
+      "right": "日晒",
+      "category": "coffee"
+    },
+    {
+      "wrong": "热晒",
+      "right": "日晒",
+      "category": "coffee"
+    },
+    {
+      "wrong": "乐沙",
+      "right": "日晒",
+      "category": "coffee"
+    },
+    {
+      "wrong": "液氧",
+      "right": "厌氧",
+      "category": "coffee"
+    },
+    {
+      "wrong": "抑养",
+      "right": "厌氧",
+      "category": "coffee"
+    },
+    {
+      "wrong": "艳阳",
+      "right": "厌氧",
+      "category": "coffee"
+    },
+    {
+      "wrong": "艳氧",
+      "right": "厌氧",
+      "category": "coffee"
+    },
+    {
+      "wrong": "密处理",
+      "right": "蜜处理",
+      "category": "coffee"
+    },
+    {
+      "wrong": "秘处理",
+      "right": "蜜处理",
+      "category": "coffee"
+    },
+    {
+      "wrong": "秘助理",
+      "right": "蜜处理",
+      "category": "coffee"
+    },
+    {
+      "wrong": "丝袍",
+      "right": "湿刨",
+      "category": "coffee"
+    },
+    {
+      "wrong": "湿袍",
+      "right": "湿刨",
+      "category": "coffee"
+    },
+    {
+      "wrong": "忙测",
+      "right": "盲测",
+      "category": "coffee"
+    },
+    {
+      "wrong": "蹭豆",
+      "right": "测豆",
+      "category": "coffee"
+    },
+    {
+      "wrong": "浅中红",
+      "right": "浅中烘",
+      "category": "coffee"
+    },
+    {
+      "wrong": "甜而不野",
+      "right": "甜而不腻",
+      "category": "food"
+    },
+    {
+      "wrong": "飞机铁板手",
+      "right": "馡季铁板烧",
+      "category": "food"
+    },
+    {
+      "wrong": "菜屁清单",
+      "right": "菜品清单",
+      "category": "food"
+    },
+    {
+      "wrong": "小米奥拓",
+      "right": "小米Ultra",
+      "category": "general"
+    },
+    {
+      "wrong": "一线卡",
+      "right": "eSIM卡",
+      "category": "general"
+    },
+    {
+      "wrong": "iphone",
+      "right": "iPhone",
+      "category": "general"
+    },
+    {
+      "wrong": "剁的",
+      "right": "Duo的",
+      "category": "general"
+    },
+    {
+      "wrong": "威look",
+      "right": "Vlog",
+      "category": "vlog"
+    },
+    {
+      "wrong": "回lock",
+      "right": "Vlog",
+      "category": "vlog"
+    }
+  ],
+  "protected_words": [
+    "小米Ultra",
+    "酒心巧克力",
+    "馡季铁板烧",
+    "埃塞俄比亚",
+    "红酒日晒",
+    "破渣捞渣",
+    "表情管理",
+    "单一产地",
+    "包心鱼丸",
+    "产区风味",
+    "哥伦比亚",
+    "耶加雪菲",
+    "中度烘焙",
+    "深海鱼丸",
+    "浅中烘焙",
+    "中深烘焙",
+    "红蜜处理",
+    "厌氧日晒",
+    "桂花风味",
+    "云南桂花",
+    "甜而不腻",
+    "老板娘",
+    "星巴克",
+    "白衬衫",
+    "话梅糖",
+    "咖啡豆",
+    "茉莉花",
+    "肯尼亚",
+    "爵士舞",
+    "铁板烧",
+    "蜜处理",
+    "姐妹们",
+    "开卷考",
+    "中深烘",
+    "浅中烘",
+    "闭卷考",
+    "电子秤",
+    "冰美式",
+    "护手霜",
+    "冻干粉",
+    "磨豆机",
+    "三顿半",
+    "桂花香",
+    "评论区",
+    "辨识度",
+    "手冲壶",
+    "卡蒂姆",
+    "发酵味",
+    "厌氧",
+    "回甘",
+    "红蜜",
+    "深烘",
+    "顺滑",
+    "沫沫",
+    "周总",
+    "日晒",
+    "花香",
+    "干净",
+    "烘焙",
+    "湿刨",
+    "阮总",
+    "口播",
+    "空镜",
+    "中烘",
+    "果酸",
+    "醇厚",
+    "盲测",
+    "浅烘",
+    "横评",
+    "柑橘",
+    "通透",
+    "水洗",
+    "冠军",
+    "杯测"
+  ],
+  "template_bgm_map": {
+    "koubo-review-v4": "library/bgm/bgm_v2_piano_116bpm_360s.wav",
+    "daily-vlog-v2": "library/bgm/tianzhen_dj_inst_320s.wav",
+    "laoma-vlog": "library/bgm/tianzhen_dj_inst_320s.wav",
+    "xusiying-vlog": "library/bgm/coffee_chill_bgm_400s.wav"
+  }
+}

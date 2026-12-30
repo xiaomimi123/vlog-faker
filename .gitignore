@@ -5,6 +5,7 @@
 library/materials/
 library/references/
 library/bgm/
+library/fonts/
 bgm/
 
 # === 渲染成片、封面、剪映草稿与含个人逐字稿/打码坐标的项目输出 ===
@@ -51,6 +52,8 @@ tools/
 *.pth
 *.onnx
 *.safetensors
+*.otf
+*.ttf
 *.docx
 
 # === Python / Node / macOS / IDE 缓存 ===

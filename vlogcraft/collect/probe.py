@@ -1,15 +1,67 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
+import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+_PROBE_CACHE: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+_PROBE_LOCK = threading.Lock()
+_DISK_CACHE_LOADED = False
+_DISK_CACHE_PATH = Path.home() / ".cache" / "vlogcraft" / "ffprobe_cache_v1.json"
+
+
+def _ensure_disk_cache_loaded() -> None:
+    global _DISK_CACHE_LOADED
+    if _DISK_CACHE_LOADED:
+        return
+    with _PROBE_LOCK:
+        if _DISK_CACHE_LOADED:
+            return
+        _DISK_CACHE_LOADED = True
+        if _DISK_CACHE_PATH.is_file():
+            try:
+                raw = json.loads(_DISK_CACHE_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k_str, val in raw.items():
+                        parts = k_str.rsplit("|", 2)
+                        if len(parts) == 3 and isinstance(val, dict):
+                            _PROBE_CACHE[(parts[0], int(parts[1]), int(parts[2]))] = val
+            except Exception:
+                pass
+
+
+def _persist_disk_cache_entry(cache_key: Tuple[str, int, int], result: Dict[str, Any]) -> None:
+    try:
+        _DISK_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _PROBE_LOCK:
+            if len(_PROBE_CACHE) > 2500:
+                keys = list(_PROBE_CACHE.keys())[-1800:]
+                snap = {f"{k[0]}|{k[1]}|{k[2]}": _PROBE_CACHE[k] for k in keys}
+            else:
+                snap = {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in _PROBE_CACHE.items()}
+        tmp_p = _DISK_CACHE_PATH.with_suffix(".tmp")
+        tmp_p.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+        tmp_p.replace(_DISK_CACHE_PATH)
+    except Exception:
+        pass
+
 
 def probe_file(file_path: str | Path) -> Dict[str, Any]:
     """
-    Run ffprobe to extract format and stream metadata.
+    Run ffprobe to extract format and stream metadata (with thread-safe memory + disk mtime+size cache).
     """
+    _ensure_disk_cache_loaded()
     path = Path(file_path).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"File not found: {path}")
+
+    st = path.stat()
+    cache_key = (str(path), st.st_mtime_ns, st.st_size)
+    with _PROBE_LOCK:
+        cached = _PROBE_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
 
     cmd = [
         "ffprobe",
@@ -87,7 +139,7 @@ def probe_file(file_path: str | Path) -> Dict[str, Any]:
         and "10le" in pix_fmt
     )
 
-    return {
+    result = {
         "file": str(path),
         "filename": path.name,
         "size_bytes": int(fmt.get("size", 0)),
@@ -111,3 +163,18 @@ def probe_file(file_path: str | Path) -> Dict[str, Any]:
         "channels": int(audio_stream.get("channels", 0)) if audio_stream else None,
         "bitrate": int(fmt.get("bit_rate", 0)) if fmt.get("bit_rate") else None
     }
+    with _PROBE_LOCK:
+        _PROBE_CACHE[cache_key] = dict(result)
+    _persist_disk_cache_entry(cache_key, result)
+    return dict(result)
+
+
+def probe_files_parallel(
+    paths: List[str | Path],
+    max_workers: int = 8,
+) -> List[Dict[str, Any]]:
+    """Probe multiple media files in parallel while preserving input order."""
+    if not paths:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(paths)))) as ex:
+        return list(ex.map(probe_file, paths))

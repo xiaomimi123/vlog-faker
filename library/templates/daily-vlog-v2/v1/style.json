@@ -1,0 +1,119 @@
+{
+  "id": "daily-vlog-v2",
+  "version": 1,
+  "name": "daily-vlog-v2",
+  "description": "第一人称日常 Vlog V2 标杆模板（B2去灰冷白皮美颜 + 单行零挡脸打卡 + S4圆体字幕 + 现场音乐避让）",
+  "canvas": {
+    "aspect": "9:16",
+    "width": 1080,
+    "height": 1920,
+    "fps": 30.0
+  },
+  "structure": {
+    "target_duration_s": [
+      150.0,
+      240.0
+    ],
+    "sections": [
+      {
+        "role": "hook",
+        "duration_s": [
+          3.5,
+          6.0
+        ],
+        "shot_len_s": {
+          "p10": 0.9,
+          "p50": 1.2,
+          "p90": 1.8,
+          "mean": 1.25
+        }
+      },
+      {
+        "role": "body",
+        "duration_s": [
+          140.0,
+          225.0
+        ],
+        "shot_len_s": {
+          "p10": 1.4,
+          "p50": 3.2,
+          "p90": 8.5,
+          "mean": 4.1
+        }
+      },
+      {
+        "role": "outro",
+        "duration_s": [
+          3.0,
+          5.0
+        ],
+        "shot_len_s": {
+          "p10": 2.5,
+          "p50": 3.0,
+          "p90": 5.0,
+          "mean": 3.0
+        }
+      }
+    ]
+  },
+  "rhythm": {
+    "beat_sync": 0.75,
+    "cut_on": "beat|speech_pause"
+  },
+  "transitions": {
+    "mix": {
+      "cut": 0.9,
+      "dissolve": 0.06,
+      "fadewhite": 0.04
+    },
+    "dissolve_ms": 260
+  },
+  "motion": {
+    "mix": {
+      "static": 0.65,
+      "push-in": 0.28,
+      "pan-left": 0.07
+    },
+    "push_in_scale": [
+      1.0,
+      1.05
+    ]
+  },
+  "speed": {
+    "ramp_prob": 0.2,
+    "range": [
+      1.0,
+      4.0
+    ]
+  },
+  "grade": {
+    "lut": "b2_rosy_porcelain",
+    "eq": {
+      "contrast": 1.03,
+      "saturation": 1.1,
+      "brightness": 0.008
+    }
+  },
+  "captions": {
+    "enabled": true,
+    "source": "funasr",
+    "font": "Yuanti SC",
+    "size": 46,
+    "color": "#FFFFFF",
+    "outline": {
+      "color": "#3B2314",
+      "width": 4
+    },
+    "position": {
+      "anchor": "bottom",
+      "margin_v": 440
+    },
+    "max_chars_per_line": 12,
+    "animation": "none"
+  },
+  "audio": {
+    "bgm_gain_db": -9.0,
+    "duck_under_voice_db": -13.5,
+    "sfx_on_transition": 0.22
+  }
+}

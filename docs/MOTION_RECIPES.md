@@ -98,5 +98,82 @@
 - **已验真参考**：`tu5_sb1_scoreboard_rack.mp4`。
 
 ### 6. `RC1` 真身揭晓双联卡 / 价梯拆解卡 / 成本公式卡（终盘算账）
-- **核心规范**：Act 4 头顶安全区三件套——盲杯战绩 `➔` 官方真标揭晓双联卡（第 3 杯联动 `BH1`）、瑞幸 `¥9.9 ➔ ¥10.9 ➔ 加浓≈¥17` 三阶价格拆解卡、以及 `¥50(100g) ÷ 10g/杯 = ¥5/杯` 成本公式卡，均按口播逐节点弹簧点亮。
+- **核心规范**：Act 4 头顶安全区三件套——盲杯战绩 `➔` 官方真标揭晓双联卡（第 3 杯联动 `BH1`）、瑞幸 `¥9.9 ➔ ¥10.9 ➔ 加浓≈¥17` 三阶价格拆解卡、以及 `¥50(100g) ÷ 10g/杯 = ¥5/杯` 成本公式卡，均按口播逐节点弹簧点亮（节点触发宜相对关键词提前 `0.40s–0.45s` 对嘴）。
 - **已验真参考**：`tu6_rc1_reveal_cost.mp4`。
+
+### 7. `BI1` 品牌风味深度解析卡（主理人复盘专用 `brandInfoCard`）
+- **核心规范**：适用于中后段或长测评版本中主理人逐款总结口感/风味差异时的顶部留白提示卡。支持 `topcenter`（`720p top: 84px`）或 `topright`（`right: 24px, top: 92px`）布局，深灰磨砂底 + 品牌强调色描边 + 可选官方真标图盒（自磨自有款可隐藏图标）+ 白色结论主标题 + 明黄副标题；Turbo 渲染器须配置 `logical_roi [0, 48, 720, 170]` 与静态 `hold` 帧去重。
+- **已验真参考**：`output/2026-12-10_coffee_koubo/ruan_v3_compact_1080p/render_ruan_overlays_turbo.mjs`、`output/2026-12-10_coffee_koubo/zhou_v3_long_1080p/master/qa/qa_zhou_long_spot_brandinfo.png`。
+
+### 8. `CG2` 暖润鲜活调色 + 人声音色提鲜混音配方
+- **调色滤镜（`CG2_MASTER_VF`）**：`bilateral=sigmaS=3.5:sigmaR=0.045:planes=1`（M4 仅滤镜亮度平面提速 3×；预览与静音空镜跳过双边）+ 温和提亮对比曲线 `0/0 0.18/0.15 0.50/0.52 0.84/0.87 1/1` + `eq=contrast=1.12:saturation=1.26:gamma=1.03` + `colorbalance=rs=0.015:bs=-0.018:rm=0.042:gm=0.006:bm=-0.026:rh=0.020:gh=0.005:bh=-0.018` + `unsharp=5:5:0.45`，彻底纠正棚拍偏青灰质感。
+- **人声提鲜链**：`highpass=f=90,equalizer=f=280:t=q:w=1.2:g=-2.0,equalizer=f=3200:t=q:w=1.2:g=3.0,treble=g=2.0:f=7500,loudnorm=I=-13.5:TP=-1.2:LRA=7,volume=1.5dB`，配 BGM `1200Hz -4.5dB` 挖空、`speech_db=-23.5` 与末端 `alimiter=limit=0.82:level=disabled`。
+
+### 9. 横评三档时长与动效密度速查
+| 版本档位 | 适用平台 | 目标时长 | 口播 / 空镜倍率 | 关键结构与保留方式 |
+| :--- | :--- | :--- | :--- | :--- |
+| **精简干货版 (`compact`)** | 抖音 / 视频号完播 | `230–245s` (`~4m`) | 口播 `1.15–1.20x` / 空镜 `9–10x` | 直出价格、名场面与总榜；独立归档不覆盖标准版 |
+| **标准完整版 (`standard`)** | 通用多平台正片 | `330–360s` (`5.5–6m`) | 口播 `1.0–1.15x` / 空镜 `4.5–5.5x` | 完整流程 + 核心梗 + 全部主章动效 |
+| **深度长测评 (`long`)** | B站 / 小红书 / 深度粉 | `450–510s` (`7.5–8.5m`) | 口播 `1.0–1.10x` / 空镜 `3.5–5.5x` | 释放闻香辩论、主理人深度复盘（`BI1`）与三连彩蛋，全库 16+ 类动效密铺全程 |
+
+---
+
+## 五、Motion & Illustration Engine v2（自动化全品类通用引擎）
+
+借鉴 `doorlessai/explainer-video` 的确定性纯代码渲染思路，将 VlogCraft 默认自动化剪辑叠层引擎升级至 **Canvas 2D 原生 `1080×1920` 程序化动效与动态插画管线**（`vlogcraft/edit/render/motion_engine/`）：
+
+- **5 套差异化视觉主题**（对应工作台 `motion_preset`）：
+  - `v1_minimal`：现代编辑风（阻尼弹簧 + 雷达打卡 + 琥珀金高光）
+  - `p1_handdrawn`：手绘纸感花字（暖纸锯齿卡 + 和纸胶带 + 荧光笔擦除 + 手绘红圈 + 实测红章）
+  - `p2_fluid`：活力综艺弹跳（反相位果冻弹簧 + 3D 立体描边字 + 漫画爆框 + 速度线与彩带）
+  - `p3_glass3d`：液态玻璃科技（磨砂深蓝玻璃 + 顶部镜面高光 + 动态斜向扫光 + HUD 网格）
+  - `p4_cinematic`：35mm 电影纪实（胶片齿孔 + 香槟金细线 + 宋体排版 + REC 取景框）
+- **11 类叠层模板**：升级 `intro` / `checkin` / `itemTag` / `sticker` / `outro` / `speed`（默认禁用），新增 `doodleCallout`、`statCounter`（滚轮计数）、`vsCompare`（双卡对比撞击）、`keywordHighlight`（3D 撞击 + 手绘红圈）、`chapterBanner`。
+- **16 类动态矢量插画**（`illustrations.mjs`）：`coffee_steam`、`food_sparkle`、`money_pop`、`car_ride`、`shock_bolt`、`question_pop`、`laugh_burst`、`fire_hype`、`heart_bloom`、`sweat_awkward`、`idea_bulb`、`location_radar`、`camera_frame`、`trophy_crown`、`warning_tape`、`thumbs_up`。
+- **零依赖 48kHz 立体声 SFX 库**（`vlogcraft/edit/audio/sfx_synth.py` → `library/sfx/`）：内置 10 个程序化音效（扫风、翻卡、气泡、星芒、快门、重音、马克笔、金币、弹跳、揭晓），混音末端统一 `alimiter=limit=0.80:level=disabled`。
+- **语义排期与 ReadCheck 质检**：`overlay_composer.py` 按字幕/画面关键词自动触发数字卡、VS 对比卡、趣味插画与金句花字，并通过分区槽位（`full`/`top`/`right`）防重叠；`render_overlays.mjs` 在峰值帧自动执行 `window.__VLOG_READCHECK__` 边界防裁切检测。
+
+### 咖啡测评 × 日常 Vlog 专属扩展包（`CV-Pack`）
+- **新增 16 类动态矢量插画**（总计 **32 类**）：
+  - **咖啡测评（10 类）**：`pour_over_v60`、`coffee_beans_trio`、`espresso_crema`、`freeze_dried_jar`、`iced_americano`、`citrus_berry`、`nutty_chocolate`、`blind_cup_mystery`、`latte_art_heart`、`coffee_grinder`。
+  - **日常 Vlog（6 类）**：`concert_glowstick`、`vlog_day_clock`、`store_awning`、`unbox_gift`、`shopping_bag`、`mood_sun_cloud`。
+- **新增 5 类专属动画组件**（总计 **16 类**，均约束在顶部安全区 `y: 94..478`）：
+  1. `flavorRadar`：五维风味雷达图（酸度/香气/甜感/醇厚/苦度）+ 错峰风味标签胶囊。
+  2. `roastMeter`：极浅 → 浅烘 → 中烘 → 中深 → 深烘渐变标尺 + 咖啡豆弹簧滑针。
+  3. `brewRecipeCard`：V60 手冲参数卡（粉量 / 水温 / 粉水比 / 时长依次弹入）。
+  4. `tastingVerdict`：盲测文字结论卡 + 适合人群胶囊 + 回弹圆章（禁数字评分胶囊）。
+  5. `vlogTimelineStrip`：多章一日行程轴（渐进连线 + 当前站点动态图标脉冲）。
+- **新增 2 个程序化 SFX**（总计 **12 个**）：`coffee_pour.wav`（手冲注水）、`roast_tick.wav`（拨盘咔哒声）。
+
+---
+
+## 六、V4 口播视觉与防过曝调色配方（`S4` 潮玩 3D × `J2` 剪映防过曝调色）
+
+沉淀自 `2026-12-22` 四国水洗咖啡豆盲测终版（[coffee_1222_v3_std_1080p_final.mp4](../output/2026-12-22_coffee_koubo/coffee_1222_v3_std_1080p_final.mp4)，完整规范见 [v4-tech-spec.md](../.agents/skills/product-review-production/references/v4-tech-spec.md)），作为新批次测评/口播默认基线：
+
+1. **HLG/PQ 分流 + `J2` 防过曝调色（`COLOR_PROFILES["jy_j2_clean"]`）**：
+   - iPhone HLG (`arib-std-b67`) 统一使用 `npl=300`（PQ 保留 `npl=100`）；
+   - 复刻剪映参数 `色温 -2 / 饱和度 +5 / 亮度 +5 / 高光 -20 / 阴影 -5 / 光感 +10 / 清晰 +5` + `bilateral=sigmaS=3.8:sigmaR=0.042:planes=1` 无感轻磨皮（静音空镜走同色基线 `J1` 防跳色），确保浅色包装/白墙/百叶窗 `YHIGH <= 200` 零裁白。
+2. **`S4` 潮玩积木弹出 3D 动效（Toybox Dopamine 3D）**：
+   - `#FFFDF7` 奶白积木块 + `3.2–3.8px solid #18181B` 粗黑描边 + 多阶多巴胺 3D 硬投影 + `perspective(1100px)` 弹性弹出，覆盖 17 类组件（全片 FX 覆盖率 `>= 70%`）；
+   - 标题禁 `-webkit-background-clip:text` 配粗描边（改纯亮色填充 + `paint-order: stroke fill`），ROI 扩边 `+24px`，`1080p` 遍历放大所有 `<canvas>`（含嵌入式风味雷达画布）。
+3. **词级零拆词 `SUB1` 魏碑打字机**：`Intl.Segmenter('zh-CN', { granularity: 'word' })` + `PROTECTED_WORDS` + DP 均衡断行（`<= 12` 字/行，杜绝完整词语跨行拆分）。
+4. **已验真参考**：`output/2026-12-22_coffee_koubo/shared_v3/coffee_common.py`、`render_overlays_turbo.mjs`、`render_cover_1222.mjs`、`qa_verify.py`。
+
+---
+
+## 七、日常 Vlog V2 视觉与去灰美颜配方（`VS2` 单行零挡脸 × `VS3` 霓虹律动 × `B2` 冷白皮去灰）
+
+沉淀自 `2026-12-23` 《阮阮的日常vlog：带女儿上我的爵士舞课，结果她跳得比我还好》终版（[vlog_1223_v3_1080p_final.mp4](../output/2026-12-23_vlog/vlog_1223_v3_1080p_final.mp4)，完整规范见 [v2-vlog-spec.md](../.agents/skills/vlog-daily-production/references/v2-vlog-spec.md)），**专门服务日常记录类 Vlog，与上方第六节口播 V4 严格区分**：
+
+| 维度 | **口播 / 测评 V4** | **日常 Vlog V2** |
+| :--- | :--- | :--- |
+| 视觉风格 | `S4` 潮玩积木弹出 3D | `VS2` 单行极简奶油手账 + 高能段 `VS3` 霓虹律动 |
+| 美颜调色 | `J2` 剪映防过曝调色轻磨皮 | `B2` 少女粉嫩冷白皮去灰美颜（`B2_rosy_porcelain`） |
+| 顶栏位置 | 顶部多组件卡片 + `BH1` 大头 | 单行零挡脸 `y=26..126px @720p`（断言无溢出换行） |
+| 字幕 / 片尾 | `SUB1` 魏碑打字机 + 3s `E2` 杂志片尾 | `S4` `Yuanti SC` 圆体 + 3s `VS2` 奶油手账片尾 |
+| 封面模板 | `Cover A`（`S4` 3D + `J2`） | `D1` 第一人称钩子（`B2` + `1:1` 安全区） |
+
+1. **`B2_rosy_porcelain` 去灰冷白皮滤镜链**：`bilateral=sigmaS=5.2:sigmaR=0.050:planes=1`（预览 `4.2`）+ 半分辨率纯亮度 `softlight 0.10`（`c1/c2=normal` 防偏粉）+ 去灰曲线 `0/0 0.17/0.11 0.38/0.40 0.58/0.62 0.82/0.82 1/0.96` + `eq=contrast=1.04:saturation=1.16` + 粉嫩冷白 `colorbalance` + `unsharp=7:7:0.22:7:7:0.0`。
+2. **`VS2` 单行极简条 + `VS3` 霓虹舞台 + 3s `VS2` 奶油手账片尾**：日常自拍严控 `y=26..126px @720p` 零挡脸；全身表演段切 `VS3` 全屏霓虹边框 + 动态 EQ；片尾独立 90 帧 `outro_ruan_3s_*.mp4` 经 `0.25s xfade=fade` + `whoosh_soft.wav` 接入。
+3. **已验真参考**：`output/2026-12-23_vlog/v3_final_cut/build_vlog_1223_v3.py`、`render_vlog_v3_overlays.mjs`、`render_outro_vlog_3s.mjs`、`output/2026-12-23_vlog/v1_b_tier/render_cover_1223_d1.mjs`。

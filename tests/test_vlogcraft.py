@@ -581,5 +581,160 @@ class TestVlogCraft(unittest.TestCase):
             self.assertEqual(pr["height"], 960)
             self.assertGreater(res["duration"], 1.5)
 
+    def test_hw_accel_and_preview_filter_stripping(self):
+        from vlogcraft.edit.render.hw_accel import (
+            detect_hw_accel,
+            optimal_workers,
+            strip_slow_filters_for_preview,
+            video_encoder_args,
+        )
+        hw = detect_hw_accel()
+        self.assertIn("cpu_count", hw)
+        self.assertIn("h264_videotoolbox", hw)
+        for m in ("preview", "intermediate", "master", "alpha_overlay"):
+            args = video_encoder_args(m, fps=30.0)
+            self.assertIn("-c:v", args)
+        nw, th = optimal_workers("clips")
+        self.assertGreaterEqual(nw, 2)
+        self.assertGreaterEqual(th, 1)
+        cleaned = strip_slow_filters_for_preview("bilateral=sigmaS=3.5:sigmaR=0.045:planes=1,eq=contrast=1.1")
+        self.assertNotIn("bilateral", cleaned)
+        self.assertEqual(cleaned, "eq=contrast=1.1")
+
+    def test_probe_cache_hit_and_mtime_invalidation(self):
+        import os
+        import time
+        from vlogcraft.collect.probe import probe_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "c.mp4"
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=blue:s=128x128:d=1.0:r=30",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(p),
+            ], check=True)
+            m1 = probe_file(p)
+            m2 = probe_file(p)
+            self.assertEqual(m1["width"], 128)
+            self.assertEqual(m1["duration"], m2["duration"])
+            # Touch mtime -> invalidates cache entry and re-probes cleanly
+            os.utime(p, (time.time() + 5, time.time() + 5))
+            m3 = probe_file(p)
+            self.assertEqual(m3["width"], 128)
+
+    def test_funasr_resolve_local_model_dir(self):
+        from vlogcraft.edit.analyze.funasr_engine import _resolve_local_model_dir
+        res = _resolve_local_model_dir("paraformer-zh")
+        self.assertTrue(isinstance(res, str) and len(res) > 0)
+        # If local modelscope snapshot exists, should resolve to an actual directory path
+        if Path(res).is_dir():
+            self.assertTrue((Path(res) / "model.pt").is_file() or (Path(res) / "model.onnx").is_file())
+
+    def test_chunk_compositor_cache_hit_and_partial_rebuild(self):
+        from vlogcraft.collect.probe import probe_file
+        from vlogcraft.edit.render.chunk_compositor import composite_chunked_turbo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            base_mp4 = tp / "base_12s.mp4"
+            ov1 = tp / "ov1.mov"
+            ov2 = tp / "ov2.mov"
+            aud = tp / "aud.m4a"
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=navy:s=360x640:d=12.0:r=30",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(base_mp4),
+            ], check=True)
+            subprocess.run([
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=12.0:sample_rate=48000",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", str(aud),
+            ], check=True)
+            for col, p in [("red@0.8", ov1), ("yellow@0.8", ov2)]:
+                subprocess.run([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", f"color=c={col}:s=120x60:d=2.0:r=30",
+                    "-c:v", "qtrle", "-pix_fmt", "argb", str(p),
+                ], check=True)
+
+            ovs = [
+                {"path": ov1, "start_s": 1.0, "dur": 2.0, "x": 20, "y": 20, "sig": "ov1_a"},
+                {"path": ov2, "start_s": 7.0, "dur": 2.0, "x": 40, "y": 40, "sig": "ov2_a"},
+            ]
+            out_mp4 = tp / "out.mp4"
+            cache_d = tp / "cache"
+            r1 = composite_chunked_turbo(
+                base_video=base_mp4, base_dur=12.0, output_mp4=out_mp4, cache_dir=cache_d,
+                fps=30, overlays=ovs, mixed_audio_path=aud, mode="preview", chunk_dur_s=6.0,
+                target_w=360, target_h=640,
+            )
+            self.assertEqual(r1["chunks_total"], 2)
+            self.assertEqual(r1["chunks_rendered"], 2)
+            pr = probe_file(out_mp4)
+            self.assertAlmostEqual(pr["video_duration"], 12.0, delta=0.15)
+
+            # 2nd run identical -> full cache hit (0 chunks rendered)
+            r2 = composite_chunked_turbo(
+                base_video=base_mp4, base_dur=12.0, output_mp4=out_mp4, cache_dir=cache_d,
+                fps=30, overlays=ovs, mixed_audio_path=aud, mode="preview", chunk_dur_s=6.0,
+                target_w=360, target_h=640,
+            )
+            self.assertEqual(r2["chunks_rendered"], 0)
+            self.assertEqual(r2["chunks_cached"], 2)
+
+            # Mutate ONLY ov2 (chunk 1) -> only 1 chunk rebuilt!
+            ovs_mod = [ovs[0], {**ovs[1], "sig": "ov2_b"}]
+            r3 = composite_chunked_turbo(
+                base_video=base_mp4, base_dur=12.0, output_mp4=out_mp4, cache_dir=cache_d,
+                fps=30, overlays=ovs_mod, mixed_audio_path=aud, mode="preview", chunk_dur_s=6.0,
+                target_w=360, target_h=640,
+            )
+            self.assertEqual(r3["chunks_rendered"], 1)
+            self.assertEqual(r3["chunks_cached"], 1)
+
+    def test_deliverables_timeline_and_download_header(self):
+        import threading
+        import urllib.request
+        from vlogcraft.ui.server import VlogCraftHandler, VlogCraftThreadingServer
+        from vlogcraft.ui.studio_service import list_deliverables
+
+        data = list_deliverables(Path("."))
+        self.assertIn("summary", data)
+        self.assertIn("items", data)
+        self.assertIn("groups", data)
+        dates = [g["date"] for g in data["groups"]]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        # Ensure duplicate copies inside 2026-12-03 & 2026-12-10 are deduplicated
+        names = [it["filename"] for it in data["items"]]
+        self.assertNotIn(" v2.mp4", names)
+        self.assertNotIn(" 7分30秒.mp4", names)
+        if not data["items"]:
+            return
+
+        srv = VlogCraftThreadingServer(("127.0.0.1", 0), VlogCraftHandler)
+        srv.workspace_root = Path(".").resolve()
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/deliverables", timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(payload["summary"]["finals_count"], data["summary"]["finals_count"])
+
+            sample_rel = data["items"][0]["rel_path"]
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/media?path={urllib.request.quote(sample_rel)}&download=1",
+                headers={"Range": "bytes=0-15"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                self.assertEqual(resp.status, 206)
+                cd = resp.headers.get("Content-Disposition", "")
+                self.assertIn("attachment;", cd)
+                self.assertEqual(len(resp.read()), 16)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 if __name__ == "__main__":
     unittest.main()

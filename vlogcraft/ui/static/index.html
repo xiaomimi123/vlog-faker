@@ -3,29 +3,71 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VlogCraft · 极简 Vlog 进度与审片台</title>
+  <title>VlogCraft · 视频创作与审片工作台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="shell">
-    <!-- Left Minimal Task Rail -->
-    <aside class="rail">
+  <div id="appShell" class="shell">
+    <!-- Left Task & Global Navigation Rail -->
+    <aside id="leftRail" class="rail">
       <div class="rail-head">
-        <div class="brand">
-          <span class="brand-badge">VC</span>
-          <span class="brand-name">VlogCraft</span>
+        <div class="brand-row">
+          <div class="brand">
+            <span class="brand-badge">VC</span>
+            <div class="brand-text">
+              <span class="brand-name">VlogCraft</span>
+              <span class="brand-sub">视频创作工作台</span>
+            </div>
+          </div>
+          <button id="btnCollapseRail" class="icon-btn rail-toggle-btn" onclick="toggleRailCollapsed()" title="收起侧边栏" aria-label="收起侧边栏"></button>
         </div>
-        <button id="btnNewTask" class="btn-new" onclick="openNewTaskModal()">新建任务</button>
+
+        <button id="btnNewTask" class="btn-new" onclick="openNewTaskModal()">新建剪辑任务</button>
+
+        <div class="rail-nav-group">
+          <div class="rail-section-label">全局视图</div>
+          <button id="btnDeliverables" class="btn-rail-nav" onclick="openDeliverablesView()">
+            <span id="btnDeliverablesInner" class="btn-rail-nav-inner">成片时间线</span>
+            <span id="deliverablesCount" class="pill-count mono">0</span>
+          </button>
+          <button id="btnAssetLib" class="btn-rail-nav" onclick="openAssetLibrary()">
+            <span id="btnAssetLibInner" class="btn-rail-nav-inner">特效资产库</span>
+            <span id="assetLibCount" class="pill-count mono">0</span>
+          </button>
+        </div>
+
+        <div class="rail-tasks-header">
+          <div class="row-between">
+            <span class="rail-section-label" style="margin:0;">剪辑项目</span>
+            <span id="projectTotalBadge" class="dim mono" style="font-size:11px;">0</span>
+          </div>
+          <div class="rail-search-wrap">
+            <span id="railSearchIcon" class="rail-search-icon"></span>
+            <input
+              id="taskSearchInput"
+              class="rail-search-input"
+              type="search"
+              placeholder="搜索项目或日期..."
+              oninput="onTaskSearchInput(this.value)"
+            />
+          </div>
+        </div>
       </div>
 
       <div id="taskList" class="task-list"></div>
 
       <div class="rail-foot">
         <button id="archivedBtn" class="rail-link hidden" onclick="toggleArchivedList()"></button>
-        <button id="bgTaskBtn" class="rail-link" onclick="openTasksModal()">
-          <span id="bgTaskDot" class="status-dot"></span>
-          <span id="bgTaskLabel">后台空闲</span>
-        </button>
+        <div class="row-between" style="gap:6px;">
+          <button id="bgTaskBtn" class="rail-link" style="flex:1;min-width:0;" onclick="openTasksModal()">
+            <span id="bgTaskDot" class="status-dot"></span>
+            <span id="bgTaskLabel" class="truncate">后台空闲</span>
+          </button>
+          <button id="cacheCleanBtn" class="rail-link" style="width:auto;padding:5px 8px;" onclick="openCacheCleanerModal(2)" title="安全清理已定稿老项目的中间渲染缓存">
+            <span id="cacheCleanIcon"></span>
+            <span>瘦身</span>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -51,6 +93,16 @@
 
   <script src="/icons.js"></script>
   <script src="/api.js"></script>
+  <script src="/cover_renderer.js"></script>
+  <script src="/publish_modal.js"></script>
+  <script src="/captions_pane.js"></script>
+  <script src="/agent_dispatch_ui.js"></script>
+  <script src="/lexicon_audio_view.js"></script>
+  <script src="/ab_compare.js"></script>
+  <script src="/sku_sheet_view.js"></script>
+  <script src="/vault_view.js"></script>
+  <script src="/publish_analytics_view.js"></script>
+  <script src="/guide_modal.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from ...collect.probe import probe_file
+from ...collect.probe import probe_file, probe_files_parallel
+from .hw_accel import hw_decode_args, optimal_workers, strip_slow_filters_for_preview, video_encoder_args
 
 COLOR_PROFILES: Dict[str, str] = {
     "vlog_warm": (
@@ -58,6 +59,27 @@ COLOR_PROFILES: Dict[str, str] = {
         "eq=contrast=1.04:brightness=0.0:saturation=1.06:gamma=1.03,"
         "bilateral=sigmaS=5.0:sigmaR=0.038:planes=1,"
         "cas=strength=0.15"
+    ),
+    "cg2_vivid": (
+        "curves=m='0/0 0.18/0.15 0.50/0.52 0.84/0.87 1/1',"
+        "eq=contrast=1.12:brightness=0.0:saturation=1.26:gamma=1.03,"
+        "colorbalance=rs=0.015:gs=0.000:bs=-0.018:rm=0.042:gm=0.006:bm=-0.026:rh=0.020:gh=0.005:bh=-0.018,"
+        "unsharp=5:5:0.45:5:5:0.0"
+    ),
+    "jy_j2_clean": (
+        "bilateral=sigmaS=3.8:sigmaR=0.042:planes=1,"
+        "curves=m='0/0 0.14/0.155 0.36/0.40 0.54/0.58 0.74/0.74 0.88/0.855 1/0.96',"
+        "eq=contrast=1.00:brightness=0.005:saturation=1.22:gamma=1.00,"
+        "colorbalance=rs=0.000:rm=0.008:gm=-0.002:bm=0.004:rh=-0.010:gh=0.000:bh=0.014,"
+        "unsharp=9:9:0.22:9:9:0.0"
+    ),
+    "b2_rosy_porcelain": (
+        "curves=m='0/0 0.17/0.11 0.42/0.46 0.72/0.77 0.90/0.91 1/0.98',"
+        "colortemperature=temperature=7600:mix=0.32:pl=1.0,"
+        "bilateral=sigmaS=4.8:sigmaR=0.042:planes=1,"
+        "eq=contrast=1.03:brightness=0.008:saturation=1.10:gamma=1.03,"
+        "colorbalance=rm=0.014:gm=-0.004:bm=0.012:rh=0.006:gh=0.000:bh=0.010,"
+        "unsharp=5:5:0.28:5:5:0.0"
     ),
 }
 
@@ -191,26 +213,71 @@ def _merge_voice_intervals(
     return merged
 
 
+def _merge_hard_duck_intervals(
+    video_clips: list,
+    actual_durs: list,
+    clip_shifts: list,
+    gap_merge_s: float = 0.4,
+) -> list[tuple[float, float]]:
+    """Collect timeline intervals where live music/dance requires hard BGM attenuation (-54 dB)."""
+    raw: list[tuple[float, float]] = []
+    for idx, clip in enumerate(video_clips):
+        if not clip.get("duck_bgm_hard"):
+            continue
+        st = max(0.0, float(clip["start"]) - float(clip_shifts[idx]))
+        en = st + float(actual_durs[idx])
+        if en > st + 0.1:
+            raw.append((st, en))
+    if not raw:
+        return []
+    raw.sort()
+    merged: list[tuple[float, float]] = [raw[0]]
+    for st, en in raw[1:]:
+        prev_s, prev_e = merged[-1]
+        if st - prev_e < gap_merge_s:
+            merged[-1] = (prev_s, max(prev_e, en))
+        else:
+            merged.append((st, en))
+    return merged
+
+
 def _build_bgm_envelope_expr(
     intervals: list[tuple[float, float]],
     broll_db: float = -9.5,
     speech_db: float = -23.0,
     ramp_s: float = 0.45,
+    hard_duck_intervals: Optional[list[tuple[float, float]]] = None,
+    hard_duck_db: float = -54.0,
+    hard_ramp_s: float = 0.25,
 ) -> str:
-    """Build a smooth per-frame FFmpeg volume expression that lowers BGM during spoken intervals."""
+    """Build a smooth per-frame FFmpeg volume expression lowering BGM during speech and hard-ducking live music."""
     hi = 10.0 ** (float(broll_db) / 20.0)
     lo = 10.0 ** (float(speech_db) / 20.0)
     if not intervals or lo >= hi:
-        return f"{hi:.6f}"
-    r = max(0.05, float(ramp_s))
-    duck_terms = []
-    for s, e in intervals:
-        s_pre = float(s) - r
-        duck_terms.append(f"(clip((t-{s_pre:.3f})/{r:.3f},0,1)-clip((t-{float(e):.3f})/{r:.3f},0,1))")
-    sum_expr = "+".join(duck_terms)
-    duck_expr = f"min(1,{sum_expr})" if len(duck_terms) > 1 else duck_terms[0]
-    diff = hi - lo
-    return f"{hi:.6f}-{diff:.6f}*({duck_expr})"
+        base_expr = f"{hi:.6f}"
+    else:
+        r = max(0.05, float(ramp_s))
+        duck_terms = []
+        for s, e in intervals:
+            s_pre = float(s) - r
+            duck_terms.append(f"(clip((t-{s_pre:.3f})/{r:.3f},0,1)-clip((t-{float(e):.3f})/{r:.3f},0,1))")
+        sum_expr = "+".join(duck_terms)
+        duck_expr = f"min(1,{sum_expr})" if len(duck_terms) > 1 else duck_terms[0]
+        diff = hi - lo
+        base_expr = f"{hi:.6f}-{diff:.6f}*({duck_expr})"
+
+    if not hard_duck_intervals:
+        return base_expr
+
+    hard_lo = 10.0 ** (float(hard_duck_db) / 20.0)
+    hr = max(0.05, float(hard_ramp_s))
+    h_terms = []
+    for s, e in hard_duck_intervals:
+        s_pre = float(s) - hr
+        h_terms.append(f"(clip((t-{s_pre:.3f})/{hr:.3f},0,1)-clip((t-{float(e):.3f})/{hr:.3f},0,1))")
+    h_sum = "+".join(h_terms)
+    h_gate = f"min(1,{h_sum})" if len(h_terms) > 1 else h_terms[0]
+    return f"(({base_expr})*(1-({h_gate}))+{hard_lo:.6f}*({h_gate}))"
 
 
 def _build_mosaic_fc(
@@ -352,12 +419,7 @@ def _stitch_group_xfade(
     cmd.extend(["-filter_complex", ";".join(fc), "-map", cur_v])
     if keep_source_audio:
         cmd.extend(["-map", cur_a])
-    cmd.extend([
-        "-c:v", "libx264",
-        "-preset", "ultrafast" if preview else "veryfast",
-        "-crf", "24" if preview else "19",
-        "-pix_fmt", "yuv420p"
-    ])
+    cmd.extend(video_encoder_args("preview" if preview else "intermediate", fps=fps))
     if keep_source_audio:
         cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
     cmd.append(str(out_file))
@@ -407,6 +469,8 @@ def render_timeline(
     denoise_audio = bool(timeline.get("denoise_audio", keep_source_audio))
     color_profile = str(timeline.get("color_profile", "vlog_warm"))
     color_filter = COLOR_PROFILES.get(color_profile, COLOR_PROFILES["vlog_warm"])
+    if preview:
+        color_filter = strip_slow_filters_for_preview(color_filter) or color_filter
 
     # Check title from param or timeline overlays
     overlays = timeline.get("tracks", {}).get("overlays", [])
@@ -416,15 +480,20 @@ def render_timeline(
         if title_ov:
             opening_title = title_ov.get("text")
 
-    # Cache source probe metadata (HDR detection, audio presence)
+    # Cache source probe metadata in parallel (HDR detection, audio presence, fps)
+    unique_srcs = list(dict.fromkeys(c["src"] for c in video_clips))
     probe_cache: Dict[str, Dict[str, Any]] = {}
-    for clip in video_clips:
-        src = clip["src"]
-        if src not in probe_cache:
-            try:
-                probe_cache[src] = probe_file(src)
-            except Exception:
-                probe_cache[src] = {"is_hdr": False, "has_audio": False}
+    if unique_srcs:
+        try:
+            probed_list = probe_files_parallel(unique_srcs, max_workers=min(8, len(unique_srcs)))
+            for src, meta in zip(unique_srcs, probed_list):
+                probe_cache[src] = meta
+        except Exception:
+            for src in unique_srcs:
+                try:
+                    probe_cache[src] = probe_file(src)
+                except Exception:
+                    probe_cache[src] = {"is_hdr": False, "has_audio": False}
 
     any_clip_audio = any(
         c.get("keep_audio", True) and probe_cache.get(c["src"], {}).get("has_audio", False)
@@ -432,10 +501,19 @@ def render_timeline(
     )
     keep_source_audio = bool(keep_source_audio and any_clip_audio)
 
+    any_xfade_in_timeline = any(
+        idx > 0 and _xfade_name(clip.get("transition_in", {}).get("type", "cut")) is not None
+        for idx, clip in enumerate(video_clips)
+    )
+    use_pcm_fast_concat = not any_xfade_in_timeline
+    seg_ext = ".mov" if use_pcm_fast_concat else ".mp4"
+    clip_workers, clip_threads = optimal_workers("clips")
+    fps_int = max(1, int(round(fps)))
+
     # Temporary directory for intermediate segmented clips
     with tempfile.TemporaryDirectory(prefix="vlogcraft_render_") as tmp_dir:
         tmp_p = Path(tmp_dir)
-        segment_files = [tmp_p / f"seg_{idx:03d}.mp4" for idx in range(len(video_clips))]
+        segment_files = [tmp_p / f"seg_{idx:03d}{seg_ext}" for idx in range(len(video_clips))]
 
         def render_segment(idx_clip):
             idx, clip = idx_clip
@@ -452,6 +530,7 @@ def render_timeline(
             src_meta = probe_cache.get(src, {})
             is_hdr = src_meta.get("is_hdr", False)
             has_audio = src_meta.get("has_audio", False)
+            src_fps = float(src_meta.get("fps") or fps)
             clip_keep_audio = bool(keep_source_audio and clip.get("keep_audio", True) and has_audio)
 
             # 1. Normalize clip PTS so timed filters (motion/mosaic enable) start at t=0,
@@ -460,26 +539,41 @@ def render_timeline(
             has_dyn_zoom = any(
                 clip.get(k) is not None for k in ("zoom_start", "zoom_end", "crop_x")
             )
+            use_two_stage_copyts = bool(clip_keep_audio and float(c_in) > 0.001)
             zoom = max(1.0, float(clip.get("zoom", 1.0)))
             focus_x = min(1.0, max(0.0, float(clip.get("focus_x", 0.5))))
             focus_y = min(1.0, max(0.0, float(clip.get("focus_y", clip.get("crop_y", 0.5)))))
-            pre_filters = ["setpts=PTS-STARTPTS"]
+            pre_filters = (
+                [f"trim=start={float(c_in):.6f}:end={float(c_out):.6f},setpts=PTS-STARTPTS"]
+                if use_two_stage_copyts
+                else ["setpts=PTS-STARTPTS"]
+            )
+            # Drop 60fps->30fps before scaling/filtering on static 1x clips to halve pixel work
+            if (
+                src_fps > fps * 1.15
+                and motion == "static"
+                and not has_dyn_zoom
+                and abs(speed - 1.0) <= 0.01
+            ):
+                pre_filters.append(f"fps={fps}")
             if not has_dyn_zoom and zoom > 1.01:
                 pre_filters.append(
                     f"crop=w='trunc(min(iw,ih*{target_w}/{target_h})/{zoom:.4f}/2)*2':"
                     f"h='trunc(min(ih,iw*{target_h}/{target_w})/{zoom:.4f}/2)*2':"
                     f"x='(iw-ow)*{focus_x:.4f}':y='(ih-oh)*{focus_y:.4f}'"
                 )
+            scale_flags = "bilinear" if preview else "lanczos"
             scale_base = (
-                f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags={scale_flags},"
                 f"crop={target_w}:{target_h}:(in_w-{target_w})/2:(in_h-{target_h})/2"
             )
             pre_filters.append(scale_base)
 
-            # 2. Natural HDR (HLG/PQ) -> SDR BT.709 tonemapping (hable preserves bright highlights without clipping)
+            # 2. Natural HDR (HLG/PQ) -> SDR BT.709 tonemapping (HLG uses npl=300, PQ uses npl=100)
             if is_hdr:
+                npl = 100 if src_meta.get("color_transfer") == "smpte2084" else 300
                 pre_filters.append(
-                    "zscale=t=linear:npl=100,format=gbrpf32le,"
+                    f"zscale=t=linear:npl={npl},format=gbrpf32le,"
                     "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
                     "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
                 )
@@ -547,14 +641,22 @@ def render_timeline(
                     ])
             if abs(speed - 1.0) > 0.01:
                 post_filters.append(f"setpts=PTS/{speed:.3f}")
-            post_filters.append(f"fps={fps}")
+            post_filters.append(f"fps={fps_int},settb=1/{fps_int}")
+            d_lock = max(2.0 / fps_int, math.floor(min(c_dur, src_dur / speed) * fps_int) / fps_int)
+            if use_pcm_fast_concat:
+                post_filters.append(f"trim=duration={d_lock:.6f},setpts=PTS-STARTPTS")
             post_filters.append("format=yuv420p")
 
             af_parts = []
             if clip_keep_audio:
                 fade_d = min(0.03, c_dur * 0.15)
-                fade_out_st = max(0.0, c_dur - fade_d)
-                af_parts = ["asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo"]
+                fade_out_st = max(0.0, d_lock - fade_d) if use_pcm_fast_concat else max(0.0, c_dur - fade_d)
+                af_head = (
+                    f"atrim=start={float(c_in):.6f}:end={float(c_out):.6f},asetpts=PTS-STARTPTS"
+                    if use_two_stage_copyts
+                    else "asetpts=PTS-STARTPTS"
+                )
+                af_parts = [af_head, "aresample=48000", "aformat=channel_layouts=stereo"]
                 if abs(speed - 1.0) > 0.01:
                     af_parts.extend(_build_atempo_chain(speed))
                 audio_gain_db = float(clip.get("audio_gain_db", 0.0))
@@ -574,24 +676,50 @@ def render_timeline(
                 if abs(audio_gain_db) > 0.05:
                     af_parts.extend([
                         f"volume={audio_gain_db:.1f}dB",
-                        "alimiter=limit=0.92",
+                        "alimiter=limit=0.80:level=disabled",
                     ])
                 af_parts.extend([
                     f"afade=t=in:st=0:d={fade_d:.3f}",
                     f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}",
                 ])
+                if use_pcm_fast_concat:
+                    af_parts.append(f"apad=whole_dur={d_lock:.6f},atrim=duration={d_lock:.6f},asetpts=PTS-STARTPTS")
 
-            cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-ss", str(c_in),
-                "-t", str(src_dur),
-                "-i", src,
-            ]
+            hw_dec, _ = hw_decode_args(src_meta, want_scale_vt=False)
+            if use_two_stage_copyts:
+                pre_seek = max(0.0, float(c_in) - 2.0)
+                read_span = (float(c_out) - pre_seek) + 0.5
+                cmd = [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-threads", str(clip_threads), "-filter_threads", str(clip_threads),
+                    *hw_dec,
+                    "-ss", f"{pre_seek:.6f}",
+                    "-t", f"{read_span:.6f}",
+                    "-i", src,
+                    "-copyts",
+                ]
+            else:
+                cmd = [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-threads", str(clip_threads), "-filter_threads", str(clip_threads),
+                    *hw_dec,
+                    "-ss", str(c_in),
+                    "-t", str(src_dur),
+                    "-i", src,
+                ]
             if keep_source_audio and not clip_keep_audio:
+                null_dur = d_lock if use_pcm_fast_concat else c_dur
                 cmd.extend([
-                    "-f", "lavfi", "-t", str(c_dur),
+                    "-f", "lavfi", "-t", str(null_dur),
                     "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                 ])
+
+            v_enc = video_encoder_args("preview" if preview else "intermediate", fps=fps)
+            a_enc = (
+                ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
+                if use_pcm_fast_concat
+                else ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+            )
 
             if mosaic_boxes:
                 fc_parts = [f"[0:v]{','.join(pre_filters)}[v_pre]"]
@@ -609,12 +737,10 @@ def render_timeline(
                     "-filter_complex", ";".join(fc_parts),
                     "-map", "[v_out]",
                     *a_map_arg,
-                    "-c:v", "libx264",
-                    "-preset", "ultrafast" if preview else "veryfast",
-                    "-crf", "26" if preview else "20",
+                    *v_enc,
                 ])
                 if keep_source_audio:
-                    cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest"])
+                    cmd.extend([*a_enc, "-shortest"])
                 cmd.append(str(seg_out))
             else:
                 vf = ",".join(pre_filters + post_filters)
@@ -622,10 +748,8 @@ def render_timeline(
                     cmd.extend([
                         "-vf", vf,
                         "-af", ",".join(af_parts),
-                        "-c:v", "libx264",
-                        "-preset", "ultrafast" if preview else "veryfast",
-                        "-crf", "26" if preview else "20",
-                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                        *v_enc,
+                        *a_enc,
                         "-shortest",
                         str(seg_out)
                     ])
@@ -633,10 +757,8 @@ def render_timeline(
                     cmd.extend([
                         "-map", "0:v:0", "-map", "1:a:0",
                         "-vf", vf,
-                        "-c:v", "libx264",
-                        "-preset", "ultrafast" if preview else "veryfast",
-                        "-crf", "26" if preview else "20",
-                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                        *v_enc,
+                        *a_enc,
                         "-shortest",
                         str(seg_out)
                     ])
@@ -644,9 +766,7 @@ def render_timeline(
                     cmd.extend([
                         "-vf", vf,
                         "-an",
-                        "-c:v", "libx264",
-                        "-preset", "ultrafast" if preview else "veryfast",
-                        "-crf", "26" if preview else "20",
+                        *v_enc,
                         str(seg_out)
                     ])
 
@@ -655,96 +775,125 @@ def render_timeline(
                 raise RuntimeError(f"Failed to render segment {idx} ({src}): {res.stderr}")
 
         # Parallel segment rendering for speed
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=clip_workers) as ex:
             list(ex.map(render_segment, enumerate(video_clips)))
 
         # Probe actual stream durations (min of video & audio when audio present) so xfade offsets never exceed video end
+        seg_metas = probe_files_parallel(segment_files, max_workers=min(8, len(segment_files)))
         actual_durs = []
-        for sf in segment_files:
-            seg_m = probe_file(sf)
+        for seg_m in seg_metas:
             v_d = float(seg_m.get("video_duration", seg_m["duration"]))
             a_d = float(seg_m.get("audio_duration", 0.0))
             actual_durs.append(min(v_d, a_d) if (keep_source_audio and a_d > 0.0) else v_d)
-        trans_specs = []
-        for idx, clip in enumerate(video_clips):
-            if idx == 0:
-                trans_specs.append((None, 0.0))
-            else:
-                ti = clip.get("transition_in", {})
-                xf_name = _xfade_name(ti.get("type", "cut"))
-                xf_dur = float(ti.get("duration_ms", 250)) / 1000.0 if xf_name else 0.0
-                trans_specs.append((xf_name, xf_dur))
 
-        # Hierarchical chunked xfade stitching (max 6 inputs per pass) with exact clip start tracking
-        fps_int = max(1, int(round(fps)))
-        group_size = 6
-        cur_items = [
-            {
-                "path": segment_files[i],
-                "dur": actual_durs[i],
-                "trans": trans_specs[i],
-                "members": [(i, 0.0)],
-            }
-            for i in range(len(segment_files))
-        ]
-        pass_num = 0
-        while len(cur_items) > 1:
-            next_items = []
-            for g_start in range(0, len(cur_items), group_size):
-                grp = cur_items[g_start:g_start + group_size]
-                if len(grp) == 1:
-                    next_items.append(grp[0])
-                    continue
-                g_paths = [it["path"] for it in grp]
-                g_durs = [it["dur"] for it in grp]
-                g_trans = [(None, 0.0)] + [it["trans"] for it in grp[1:]]
-                chunk_out = tmp_p / f"stitch_p{pass_num}_{g_start:03d}.mp4"
-                _stitch_group_xfade(g_paths, g_durs, g_trans, chunk_out, keep_source_audio, preview, fps=fps)
+        if use_pcm_fast_concat:
+            # Zero-reencode stream-copy concat in <1s (PCM 48kHz audio avoids AAC priming drift)
+            concat_video = tmp_p / "concat_base.mov"
+            list_file = tmp_p / "concat_list.txt"
+            list_file.write_text(
+                "".join(f"file '{sf.resolve()}'\n" for sf in segment_files),
+                encoding="utf-8",
+            )
+            res_cat = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "concat", "-safe", "0", "-i", str(list_file),
+                    "-c", "copy", str(concat_video),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if res_cat.returncode != 0:
+                raise RuntimeError(f"Stream-copy concat failed: {res_cat.stderr}")
+            clip_starts = []
+            cur_acc = 0.0
+            for d in actual_durs:
+                clip_starts.append(round(cur_acc, 3))
+                cur_acc += d
+            clip_durs = [round(d, 3) for d in actual_durs]
+            clip_shifts = [round(float(video_clips[i]["start"]) - clip_starts[i], 3) for i in range(len(video_clips))]
+        else:
+            trans_specs = []
+            for idx, clip in enumerate(video_clips):
+                if idx == 0:
+                    trans_specs.append((None, 0.0))
+                else:
+                    ti = clip.get("transition_in", {})
+                    xf_name = _xfade_name(ti.get("type", "cut"))
+                    xf_dur = float(ti.get("duration_ms", 250)) / 1000.0 if xf_name else 0.0
+                    trans_specs.append((xf_name, xf_dur))
 
-                has_xf = any(t[0] is not None and t[1] > 0.05 for t in g_trans[1:])
-                eff_durs = (
-                    [max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int) for d in g_durs]
-                    if (has_xf or keep_source_audio) else g_durs
-                )
-                merged_members = list(grp[0]["members"])
-                cur_d = eff_durs[0]
-                for i in range(1, len(grp)):
-                    if has_xf:
-                        xf_in, xf_dur = g_trans[i]
-                        _, safe_d = _calc_xfade_duration(xf_in, xf_dur, cur_d, eff_durs[i], fps_int)
-                        off = max(0.0, cur_d - safe_d)
-                        cur_d = cur_d + eff_durs[i] - safe_d
-                    else:
-                        off = cur_d
-                        cur_d += eff_durs[i]
-                    for c_i, rel_s in grp[i]["members"]:
-                        merged_members.append((c_i, off + rel_s))
+            # Hierarchical chunked xfade stitching (max 6 inputs per pass, parallelized per pass) with exact clip start tracking
+            group_size = 6
+            cur_items = [
+                {
+                    "path": segment_files[i],
+                    "dur": actual_durs[i],
+                    "trans": trans_specs[i],
+                    "members": [(i, 0.0)],
+                }
+                for i in range(len(segment_files))
+            ]
+            pass_num = 0
+            while len(cur_items) > 1:
+                groups = [cur_items[g_s:g_s + group_size] for g_s in range(0, len(cur_items), group_size)]
 
-                chunk_meta = probe_file(chunk_out)
-                c_v_dur = float(chunk_meta.get("video_duration", chunk_meta["duration"]))
-                c_a_dur = float(chunk_meta.get("audio_duration", 0.0))
-                if keep_source_audio and chunk_meta.get("has_audio") and abs(c_v_dur - c_a_dur) > 0.5:
-                    raise RuntimeError(
-                        f"拼接分段音画时长异常失步（pass {pass_num} grp {g_start}）: "
-                        f"video={c_v_dur:.2f}s vs audio={c_a_dur:.2f}s"
+                def _run_group(g_idx_grp):
+                    g_idx, grp = g_idx_grp
+                    if len(grp) == 1:
+                        return grp[0]
+                    g_paths = [it["path"] for it in grp]
+                    g_durs = [it["dur"] for it in grp]
+                    g_trans = [(None, 0.0)] + [it["trans"] for it in grp[1:]]
+                    chunk_out = tmp_p / f"stitch_p{pass_num}_{g_idx * group_size:03d}.mp4"
+                    _stitch_group_xfade(g_paths, g_durs, g_trans, chunk_out, keep_source_audio, preview, fps=fps)
+
+                    has_xf = any(t[0] is not None and t[1] > 0.05 for t in g_trans[1:])
+                    eff_durs = (
+                        [max(2.0 / fps_int, math.floor(float(d) * fps_int) / fps_int) for d in g_durs]
+                        if (has_xf or keep_source_audio) else g_durs
                     )
-                chunk_dur = min(c_v_dur, c_a_dur) if (keep_source_audio and c_a_dur > 0.0) else c_v_dur
+                    merged_members = list(grp[0]["members"])
+                    cur_d = eff_durs[0]
+                    for i in range(1, len(grp)):
+                        if has_xf:
+                            xf_in, xf_dur = g_trans[i]
+                            _, safe_d = _calc_xfade_duration(xf_in, xf_dur, cur_d, eff_durs[i], fps_int)
+                            off = max(0.0, cur_d - safe_d)
+                            cur_d = cur_d + eff_durs[i] - safe_d
+                        else:
+                            off = cur_d
+                            cur_d += eff_durs[i]
+                        for c_i, rel_s in grp[i]["members"]:
+                            merged_members.append((c_i, off + rel_s))
 
-                next_items.append({
-                    "path": chunk_out,
-                    "dur": chunk_dur,
-                    "trans": grp[0]["trans"],
-                    "members": merged_members,
-                })
-            cur_items = next_items
-            pass_num += 1
+                    chunk_meta = probe_file(chunk_out)
+                    c_v_dur = float(chunk_meta.get("video_duration", chunk_meta["duration"]))
+                    c_a_dur = float(chunk_meta.get("audio_duration", 0.0))
+                    if keep_source_audio and chunk_meta.get("has_audio") and abs(c_v_dur - c_a_dur) > 0.5:
+                        raise RuntimeError(
+                            f"拼接分段音画时长异常失步（pass {pass_num} grp {g_idx}）: "
+                            f"video={c_v_dur:.2f}s vs audio={c_a_dur:.2f}s"
+                        )
+                    chunk_dur = min(c_v_dur, c_a_dur) if (keep_source_audio and c_a_dur > 0.0) else c_v_dur
 
-        concat_video = cur_items[0]["path"]
-        clip_starts = [0.0] * len(video_clips)
-        for c_i, abs_s in cur_items[0]["members"]:
-            clip_starts[c_i] = round(abs_s, 3)
-        clip_durs = [round(d, 3) for d in actual_durs]
-        clip_shifts = [round(float(video_clips[i]["start"]) - clip_starts[i], 3) for i in range(len(video_clips))]
+                    return {
+                        "path": chunk_out,
+                        "dur": chunk_dur,
+                        "trans": grp[0]["trans"],
+                        "members": merged_members,
+                    }
+
+                with ThreadPoolExecutor(max_workers=min(4, max(1, len(groups)))) as ex:
+                    cur_items = list(ex.map(_run_group, enumerate(groups)))
+                pass_num += 1
+
+            concat_video = cur_items[0]["path"]
+            clip_starts = [0.0] * len(video_clips)
+            for c_i, abs_s in cur_items[0]["members"]:
+                clip_starts[c_i] = round(abs_s, 3)
+            clip_durs = [round(d, 3) for d in actual_durs]
+            clip_shifts = [round(float(video_clips[i]["start"]) - clip_starts[i], 3) for i in range(len(video_clips))]
 
         # Shift captions & overlays to account for xfade overlaps
         def shift_time(t: float, clip_idx: Optional[int] = None) -> float:
@@ -798,7 +947,14 @@ def render_timeline(
             broll_db = float(bgm_clip.get("gain_db", -9.5))
             speech_db = float(bgm_clip.get("speech_gain_db", broll_db - 13.5))
             voice_intervals = _merge_voice_intervals(video_clips, actual_durs, clip_shifts, gap_merge_s=0.6)
-            env_expr = _build_bgm_envelope_expr(voice_intervals, broll_db=broll_db, speech_db=speech_db, ramp_s=0.45)
+            hard_duck_intervals = _merge_hard_duck_intervals(video_clips, actual_durs, clip_shifts)
+            env_expr = _build_bgm_envelope_expr(
+                voice_intervals,
+                broll_db=broll_db,
+                speech_db=speech_db,
+                ramp_s=0.45,
+                hard_duck_intervals=hard_duck_intervals,
+            )
             # Smooth clip-level envelope ducking + vocal-band EQ carve so BGM stays crisp and layered under speech
             filter_complex.append("[0:a]loudnorm=I=-15:TP=-1.5:LRA=9[a_voice]")
             filter_complex.append(
@@ -806,10 +962,10 @@ def render_timeline(
                 f"equalizer=f=1200:t=q:w=1.2:g=-4.5,treble=g=-1.5,"
                 f"volume='{env_expr}':eval=frame,apad[a_bgm_duck]"
             )
-            filter_complex.append("[a_voice][a_bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[a_out]")
+            filter_complex.append("[a_voice][a_bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.80:level=disabled[a_out]")
             a_map = "[a_out]"
         elif keep_source_audio:
-            filter_complex.append("[0:a]loudnorm=I=-15:TP=-1.5:LRA=9[a_out]")
+            filter_complex.append("[0:a]loudnorm=I=-15:TP=-1.5:LRA=9,alimiter=limit=0.80:level=disabled[a_out]")
             a_map = "[a_out]"
         elif has_bgm:
             bgm_in = float(bgm_clip.get("in", 0.0))
@@ -818,7 +974,7 @@ def render_timeline(
             else:
                 final_inputs.extend(["-stream_loop", "-1", "-i", str(Path(bgm_clip["src"]).resolve())])
             gain = float(bgm_clip.get("gain_db", -12.0))
-            filter_complex.append(f"[1:a]loudnorm=I=-14:TP=-1.5:LRA=7,volume={gain}dB,apad[a_bgm]")
+            filter_complex.append(f"[1:a]loudnorm=I=-14:TP=-1.5:LRA=7,volume={gain}dB,alimiter=limit=0.80:level=disabled,apad[a_bgm]")
             a_map = "[a_bgm]"
         else:
             final_inputs.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
@@ -844,11 +1000,7 @@ def render_timeline(
             final_cmd.extend(["-filter_complex", ";".join(filter_complex)])
         final_cmd.extend(["-map", v_map, "-map", a_map])
         if need_video_reencode:
-            final_cmd.extend([
-                "-c:v", "libx264",
-                "-preset", "ultrafast" if preview else "veryfast",
-                "-crf", "23" if preview else "19",
-            ])
+            final_cmd.extend(video_encoder_args("preview" if preview else "master", fps=fps))
         else:
             # Fast stream copy for video when no subtitles/overlays need burning
             final_cmd.extend(["-c:v", "copy"])
